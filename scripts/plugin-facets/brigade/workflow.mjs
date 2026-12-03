@@ -1,7 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
@@ -36,6 +37,84 @@ function subprocess(command, args, cwd, input, env) {
     child.stdin.on('error', () => {})
     child.stdin.end(input)
   })
+}
+
+async function resolvePath(path) {
+  try {
+    return await realpath(path)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    return join(await realpath(dirname(path)), basename(path))
+  }
+}
+
+// Named per-invocation Codex permission profile for one worker, passed as argv (no shell). It replaces the
+// fixed workspace-write sandbox, which cannot write the Git common directory of a linked checkout.
+export async function codexPermissionArgs({
+  repo,
+  worktreeRoot,
+  scratch,
+  pluginRoot,
+  env = process.env,
+  platform = process.platform,
+}) {
+  for (const path of [repo, scratch, pluginRoot]) {
+    if (!isAbsolute(path)) throw new Error(`Permission profile path must be absolute: ${path}`)
+  }
+  const commonDir = await realpath(resolve(repo, exec('git', ['-C', repo, 'rev-parse', '--git-common-dir'])))
+  const write = new Set([repo, commonDir, scratch])
+  if (worktreeRoot) write.add(await resolvePath(resolve(repo, worktreeRoot)))
+  const read = new Set([pluginRoot])
+  const codex = (env.PATH ?? '')
+    .split(delimiter)
+    .filter(isAbsolute)
+    .map((dir) => join(dir, 'codex'))
+    .find((path) => existsSync(path))
+  if (codex) {
+    // Codex re-executes itself inside its sandbox: allow the parent of every symlink on the way to the binary.
+    let hop = codex
+    for (let depth = 0; depth < 8; depth++) {
+      let prefix = '/'
+      for (const part of hop.split('/').filter(Boolean)) {
+        prefix = join(prefix, part)
+        if ((await lstat(prefix)).isSymbolicLink()) read.add(dirname(prefix))
+      }
+      const next = await readlink(hop).catch(() => null)
+      if (!next) break
+      hop = resolve(dirname(hop), next)
+    }
+    read.add(await realpath(codex))
+  }
+  if (platform === 'darwin' && existsSync('/Library/Developer')) read.add('/Library/Developer')
+  if (env.HOME) {
+    for (const path of [join(env.HOME, '.gitconfig'), join(env.HOME, '.config', 'git')]) {
+      if (existsSync(path)) read.add(path)
+    }
+  }
+  const sock = env.SSH_AUTH_SOCK
+  let network = ''
+  if (sock) {
+    if (!isAbsolute(sock) || !(await stat(sock).catch(() => null))?.isSocket()) {
+      throw new Error('SSH_AUTH_SOCK must name an existing local socket')
+    }
+    // Proxy mode with no allowed domains: only this exact Unix socket is reachable.
+    network = `{enabled=true,mode="limited",unix_sockets={${JSON.stringify(sock)}="allow"}}`
+  }
+  const entries = [
+    '":minimal"="read"',
+    ...[...read].map((path) => `${JSON.stringify(path)}="read"`),
+    ...[...write].map((path) => `${JSON.stringify(path)}="write"`),
+  ]
+  const name = 'brigade_worker'
+  return [
+    '-c',
+    `default_permissions=${JSON.stringify(name)}`,
+    '-c',
+    `permissions.${name}.filesystem={${entries.join(',')}}`,
+    ...(network ? ['-c', `permissions.${name}.network=${network}`] : []),
+    '-c',
+    `shell_environment_policy.set={TMPDIR=${JSON.stringify(join(scratch, 'tmp'))}}`,
+  ]
 }
 
 function strictSchema(schema) {
@@ -198,7 +277,7 @@ export async function executeCheckpoint(input, agentDriver) {
   const optionFile = join(dish, 'PLAN.md')
   const { parsePlan } = await import('../scripts/lib/plan.mjs')
   const coord = (...args) => JSON.parse(run('coord', ...args))
-  const scratch = await mkdtemp(join(tmpdir(), 'brigade-codex-worker-'))
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'brigade-codex-worker-')))
   let lease
   try {
     lease = coord('acquire', input.dish, 'codex')
@@ -338,8 +417,7 @@ export async function executeCheckpoint(input, agentDriver) {
         'exec',
         '--ephemeral',
         '--ignore-user-config',
-        '--sandbox',
-        'workspace-write',
+        ...(await codexPermissionArgs({ repo, worktreeRoot, scratch, pluginRoot: root, env })),
         '--cd',
         repo,
         '--model',
@@ -351,7 +429,8 @@ export async function executeCheckpoint(input, agentDriver) {
         result,
         '-',
       ]
-      await subprocess('codex', workerArgs, repo, prompt, env)
+      await mkdir(join(scratch, 'tmp'), { recursive: true })
+      await subprocess('codex', workerArgs, repo, prompt, { ...env, TMPDIR: join(scratch, 'tmp') })
       if (label.startsWith('cook:')) workerModels[options.agentType] = model
       return cleanResult(options.schema, JSON.parse(await readFile(result, 'utf8')))
     }
