@@ -48,7 +48,8 @@ These are different kinds of evidence and are reported separately.
 
 - **Real host discovery.** Studio 0.6.1 is packaged as a native facet and discovered by installed Claude Code (probe scripts under `scripts/plugin-facets`), with an MCP Apps panel and a text fallback. A Codex probe asks the installed Codex app-server for its plugin list for the project.
 - **Direct protocol or runtime proof.** The loopback protocol demonstrators exercise the AG-UI, A2UI and AXI libraries directly through the plugin's runtime, not through a host UI.
-- **Workflow state.** Brigade 0.56.2 is packaged and its shared workflow state is tested by a scripted worker over real Git refs. This includes signed seeded resume and an independent authenticated host checkpoint. It is not a live cook or inspector record. Stock public Brigade is not covered: the packaged 0.56.2 source still needs its separately reviewed local Busser fix.
+- **Workflow state, scripted fixture.** Brigade 0.56.2 is packaged and its shared workflow state is tested by a reproducible scripted worker over real Git refs. This covers signed seeded resume and an independent authenticated host checkpoint. It is a fixture, not a live cook or inspector record, and it is the only part a reviewer can rerun from the repository.
+- **Workflow state, authenticated smoke.** Separately from the fixture, an independently confirmed authenticated Claude-to-Codex run passed with real signed Cook, Inspector and Steward handoff, contiguous Beta events, lease release and live Busser scoped cleanup. Its record is private and not reproducible from the repository, so it supplements the fixture and never replaces it. Stock public Brigade is not covered: the packaged 0.56.2 source still needs its separately reviewed local Busser fix.
 - **Prototype.** The Shinar prototype is a design exercise, not release evidence.
 
 ## Rollout order and release prerequisite

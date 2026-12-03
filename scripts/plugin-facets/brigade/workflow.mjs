@@ -70,11 +70,7 @@ export async function codexPermissionArgs({ repo, worktreeRoot, scratch, pluginR
   }
   // The read-only base also reaches the Codex home, which holds the private auth store: deny it explicitly.
   const hidden = env.HOME ? [`${JSON.stringify(join(env.HOME, '.codex', 'auth.json'))}="none"`] : []
-  const entries = [
-    '"/"="read"',
-    ...hidden,
-    ...[...write].map((path) => `${JSON.stringify(path)}="write"`),
-  ]
+  const entries = ['"/"="read"', ...hidden, ...[...write].map((path) => `${JSON.stringify(path)}="write"`)]
   const name = 'brigade_worker'
   return [
     '-c',

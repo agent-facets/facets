@@ -28,7 +28,20 @@ beforeAll(async () => {
   repo = join(base, 'repo')
   mkdirSync(repo)
   git(repo, 'init', '-q', '-b', 'main')
-  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'i')
+  git(
+    repo,
+    '-c',
+    'user.name=t',
+    '-c',
+    'user.email=t@t',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '-q',
+    '--allow-empty',
+    '-m',
+    'i',
+  )
   linked = join(base, 'linked repo')
   git(repo, 'worktree', 'add', '-q', linked, '-b', 'other', 'main')
   scratch = join(base, 'scratch')
@@ -81,7 +94,9 @@ test('E4 denies the Codex auth file under HOME and grants no write under HOME', 
 test('E2 and E3 permit only the exact socket and keep a path with spaces intact', async () => {
   const args = await codexPermissionArgs(options())
   const network = args.find((a) => a.startsWith('permissions.brigade_worker.network='))
-  expect(network).toBe(`permissions.brigade_worker.network={enabled=true,mode="limited",unix_sockets={${JSON.stringify(sock)}="allow"}}`)
+  expect(network).toBe(
+    `permissions.brigade_worker.network={enabled=true,mode="limited",unix_sockets={${JSON.stringify(sock)}="allow"}}`,
+  )
   expect(network).toContain('sock dir')
   expect(network).not.toContain('domains')
 })
@@ -92,8 +107,12 @@ test('E2 without a signing socket there is no network entry', async () => {
 })
 
 test('R1 rejects a missing socket and relative paths', async () => {
-  await expect(codexPermissionArgs(options({ env: { PATH: '', SSH_AUTH_SOCK: join(base, 'none.sock') } }))).rejects.toThrow('existing local socket')
-  await expect(codexPermissionArgs(options({ env: { PATH: '', SSH_AUTH_SOCK: repo } }))).rejects.toThrow('existing local socket')
+  await expect(
+    codexPermissionArgs(options({ env: { PATH: '', SSH_AUTH_SOCK: join(base, 'none.sock') } })),
+  ).rejects.toThrow('existing local socket')
+  await expect(codexPermissionArgs(options({ env: { PATH: '', SSH_AUTH_SOCK: repo } }))).rejects.toThrow(
+    'existing local socket',
+  )
   await expect(codexPermissionArgs(options({ scratch: 'relative' }))).rejects.toThrow('absolute')
 })
 
