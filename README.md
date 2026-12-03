@@ -61,6 +61,10 @@ facet remove cowsay   # take a facet back out, along with the files it owns
 facet list            # see what is declared and what resolved
 ```
 
+## Native plugins
+
+A facet can also carry a host-native plugin for Claude Code or Codex (archive format `0.3`). Installing it needs a separate approval, `facet install --accept-native-plugins`, and the files are written into the project under `.facets/native-plugins`. Facets never runs them. OpenCode has no native plugin support, so its variant is reported as pending. Other facets work as before. A native-bearing release waits for the protocol release that reads `0.3` to be published on npm before the registry and the CLI ship it. See [facet install](https://docs.agentfacets.io/cli/install#native-plugins) and the [archive specification](https://docs.agentfacets.io/specification/archive#native-bearing-archives).
+
 ## Documentation
 
 Full documentation lives at [docs.agentfacets.io](https://docs.agentfacets.io).

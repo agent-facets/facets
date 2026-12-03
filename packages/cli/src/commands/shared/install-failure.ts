@@ -7,7 +7,7 @@ import {
   describeUnsupportedManifestVersion,
   UNSUPPORTED_MANIFEST_VERSION_FIX,
 } from '../../util/unsupported-manifest-version.ts'
-import { ACCEPT_MCP_FLAG } from './flags.ts'
+import { ACCEPT_MCP_FLAG, ACCEPT_NATIVE_FLAG } from './flags.ts'
 
 /**
  * The four front doors to the install pipeline.
@@ -165,6 +165,8 @@ export function installFailureFix(
       return `review the servers listed above, then re-run 'facet ${command} --${ACCEPT_MCP_FLAG}' to approve them, or omit them in facets.json`
     case 'MCP_CONSENT_DECLINED':
       return `${describeDiskState(rollback)}. Re-run 'facet ${command}' to review the servers again, or omit them in facets.json`
+    case 'NATIVE_PLUGINS_REFUSED':
+      return nativeFix(failure.failure.code, rollback, command)
     case 'MCP_PREPARE_FAILED':
     case 'MCP_APPLY_FAILED':
       return mcpCapabilityFix(failure.failure, rollback, command)
@@ -199,6 +201,22 @@ export function installFailureFix(
       // "rollback complete" told all of them a rollback had run while the
       // Ink block on stdout said nothing was written, from the same result.
       return `${describeDiskState(rollback)}; fix the underlying issue and re-run 'facet ${command}'`
+  }
+}
+
+/** The remedy for a refused native plugin plan; nothing was written, so each is a plain re-run. */
+function nativeFix(code: string, rollback: RollbackOutcome, command: InstallCommandName): string {
+  const state = describeDiskState(rollback)
+  switch (code) {
+    case 'approval-required':
+      return `review the plugins listed above, then re-run 'facet ${command} --${ACCEPT_NATIVE_FLAG}' to approve them`
+    case 'blocked-by-unavailable-adapter':
+      return `${state}; select the adapter that registered the plugins listed above, then re-run 'facet ${command}'`
+    case 'recovery-required':
+    case 'recovery-refused':
+      return `${state}; the CLI has no in-place recovery switch. Prefer to restore the matching receipt from backup. Otherwise, after review, remove only the generated native package and marketplace files under .facets/native-plugins and the related Facets-owned marketplace and plugin entries in .claude/settings.local.json or .codex/config.toml, and keep all other host configuration and files. Address an unusable receipt before re-running 'facet ${command}'; never remove a valid unrelated receipt`
+    default:
+      return `${state}; resolve the native plugin problem listed above, then re-run 'facet ${command}'`
   }
 }
 

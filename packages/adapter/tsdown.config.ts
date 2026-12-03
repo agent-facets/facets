@@ -4,7 +4,10 @@ export default defineConfig({
   // `api-version.ts` and `terminal.ts` are separate, dependency-free entries so
   // a consumer can import the canonical constants, or the canonical escaped
   // rendering, without loading the full SDK module graph.
-  entry: ['src/index.ts', 'src/api-version.ts', 'src/terminal.ts'],
+  //
+  // `plugin-registration.ts` is the native-registration helper subpath, kept off
+  // the root barrel so the contract-owned root surface stays unchanged.
+  entry: ['src/index.ts', 'src/api-version.ts', 'src/plugin-registration.ts', 'src/terminal.ts'],
   format: ['esm'],
   dts: {
     eager: true,

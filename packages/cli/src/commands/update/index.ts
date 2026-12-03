@@ -16,7 +16,13 @@ import { type CliError, writeCliError } from '../../util/errors.ts'
 import { formatInstallFailureDetail, writeInstallFailureDetail } from '../../util/install-detail.ts'
 import { canPromptInteractively, canRenderLiveOutput, currentTerminalCapabilities } from '../../util/interactive.ts'
 import { ensureAdapters } from '../shared/ensure-adapters.ts'
-import { ACCEPT_MCP_FLAG, INSTALL_PIPELINE_FLAGS, mcpConsentPolicy } from '../shared/flags.ts'
+import {
+  ACCEPT_MCP_FLAG,
+  ACCEPT_NATIVE_FLAG,
+  INSTALL_PIPELINE_FLAGS,
+  mcpConsentPolicy,
+  nativePluginApproval,
+} from '../shared/flags.ts'
 import { installFailureDetail, installFailureFix } from '../shared/install-failure.ts'
 import { updatePrepareCliError, updateSelectionCliError } from './errors.ts'
 import { buildUpdateErrorJson, buildUpdateJson, type UpdateDocument, type UpdateErrorDocument } from './json.ts'
@@ -301,6 +307,7 @@ export const updateCommand: Command = {
 
     const verbose = flags.verbose === true
     const acceptMcp = flags[ACCEPT_MCP_FLAG] === true
+    const native = nativePluginApproval(flags[ACCEPT_NATIVE_FLAG] === true)
     // `--json` cannot prompt, on any terminal. A resolver that opened a
     // screen would write over the document, and there would be nobody
     // reading it to answer anyway. Decided once, here, rather than by
@@ -342,6 +349,7 @@ export const updateCommand: Command = {
           adapters,
           onStage: () => {},
           mcpConsent: mcpConsentPolicy({ acceptMcp, mayPrompt, resolve: jsonModeCannotPrompt }),
+          ...native,
           signal: controller.signal,
         })
       } finally {
@@ -353,7 +361,7 @@ export const updateCommand: Command = {
         // here is what a successful write looks like from the outside,
         // and saying so twice is how a document starts claiming a run
         // that did not happen.
-        writeJsonDocument(buildUpdateJson({ plan, mode, applied: result.ok }))
+        writeJsonDocument(buildUpdateJson({ plan, mode, applied: result.ok, native: result.install.native }))
         return 0
       }
 
@@ -392,6 +400,7 @@ export const updateCommand: Command = {
             adapters,
             onStage,
             mcpConsent: mcpConsentPolicy({ acceptMcp, mayPrompt, resolve: resolveMcpConsent }),
+            ...native,
             ...(verbose ? { onLog } : {}),
             ...(mayPrompt ? { resolveCollisions, resolveAssetTakeover } : {}),
             signal: controller.signal,

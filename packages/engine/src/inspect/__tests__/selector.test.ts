@@ -31,6 +31,25 @@ describe('declaredFiles', () => {
 })
 
 describe('resolveSelector', () => {
+  test('resolves only exact declared native plugin files', () => {
+    const manifest = {
+      name: 'brigade',
+      version: '0.55.0',
+      plugins: { codex: { files: ['plugin.json', 'scripts/status'], executables: ['scripts/status'] } },
+    }
+    expect(resolveSelector(manifest, 'plugins/codex/scripts/status')).toEqual({
+      kind: 'file',
+      file: { kind: 'plugin', path: 'plugins/codex/scripts/status', executable: true },
+    })
+    for (const selector of [
+      'scripts/status',
+      'plugins/codex/scripts/secret',
+      'plugins/codex/scripts/../../facet.json',
+    ]) {
+      expect(resolveSelector(manifest, selector).kind).toBe('not-found')
+    }
+  })
+
   test.each([
     ['cowsay-rules', 'skills/cowsay-rules/SKILL.md'],
     ['cowchat', 'commands/cowchat.md'],

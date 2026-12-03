@@ -391,6 +391,57 @@ describe('loadFacetView — installed', () => {
     expect(await result.view.localPath('README.md')).toBe(realpathSync(join(source, 'README.md')))
   })
 
+  test('a native plugin file is inspectable as text, but a symlink at its path is refused', async () => {
+    const source = join(projectRoot, 'vendor', 'cowsay')
+    const file = 'plugins/codex/scripts/status'
+    const pluginOnly = {
+      name: MANIFEST.name,
+      version: MANIFEST.version,
+      plugins: { codex: { files: ['scripts/status'], executables: ['scripts/status'] } },
+    }
+    const script = '#!/bin/sh\nprintf "read-only inspection"\n'
+    writeTree(source, { 'facet.json': JSON.stringify(pluginOnly), [file]: script })
+    writeProject(`sha256:${'0'.repeat(64)}`, {}, { source: { kind: 'local', path: 'vendor/cowsay' } })
+    const result = await loadFacetView(projectRoot, 'cowsay')
+    if (!result.ok) expect.unreachable()
+    expect(await result.view.readFile(file)).toEqual({ ok: true, kind: 'text', content: script })
+    expect(await result.view.readFile('plugins/codex/scripts/other')).toEqual({ ok: false, code: 'not-declared' })
+
+    const outside = join(projectRoot, 'outside')
+    writeFileSync(outside, 'secret')
+    rmSync(join(source, file))
+    symlinkSync(outside, join(source, file))
+    expect(await result.view.readFile(file)).toEqual({ ok: false, code: 'unsafe' })
+    expect(await result.view.localPath(file)).toBeUndefined()
+  })
+
+  test('I1: a native plugin file refuses binary content, traversal and an undeclared sibling', async () => {
+    const source = join(projectRoot, 'vendor', 'cowsay')
+    const pluginOnly = {
+      name: MANIFEST.name,
+      version: MANIFEST.version,
+      plugins: { codex: { files: ['plugin.json', 'bin/tool'] } },
+    }
+    writeTree(source, {
+      'facet.json': JSON.stringify(pluginOnly),
+      'plugins/codex/plugin.json': '{"ok":true}',
+      'plugins/codex/bin/tool': new Uint8Array([0, 1, 2, 3]),
+      'plugins/codex/sibling.txt': 'undeclared',
+    })
+    writeProject(`sha256:${'0'.repeat(64)}`, {}, { source: { kind: 'local', path: 'vendor/cowsay' } })
+    const result = await loadFacetView(projectRoot, 'cowsay')
+    if (!result.ok) expect.unreachable()
+    expect(await result.view.readFile('plugins/codex/plugin.json')).toEqual({
+      ok: true,
+      kind: 'text',
+      content: '{"ok":true}',
+    })
+    expect(await result.view.readFile('plugins/codex/bin/tool')).toEqual({ ok: true, kind: 'binary', sizeBytes: 4 })
+    for (const path of ['plugins/codex/sibling.txt', 'plugins/codex/../../facet.json', '../vendor/cowsay/facet.json']) {
+      expect(await result.view.readFile(path)).toEqual({ ok: false, code: 'not-declared' })
+    }
+  })
+
   describe('a local facet cannot read outside its directory', () => {
     function localFacetWith(arrange: (source: string, outside: string) => void) {
       const source = join(projectRoot, 'vendor', 'cowsay')

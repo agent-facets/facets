@@ -21,6 +21,7 @@ Nothing is written until every facet resolves, verifies, and composes without a 
 facet install                     # materialize what facets.json declares
 facet install --frozen-lockfile   # CI: fail on any manifest and lockfile drift
 facet install --accept-mcp        # pre-approve MCP configuration
+facet install --accept-native-plugins   # pre-approve native plugin registration
 ```
 
 ## Flags
@@ -31,6 +32,10 @@ facet install --accept-mcp        # pre-approve MCP configuration
 
 <ResponseField name="--accept-mcp" type="boolean">
   Approve the MCP configuration this run would write, without prompting. See [Accept MCP](#accept-mcp).
+</ResponseField>
+
+<ResponseField name="--accept-native-plugins" type="boolean">
+  Approve activating the native plugin registrations this run would add, without prompting. See [Native plugins](#native-plugins).
 </ResponseField>
 
 <ResponseField name="--frozen-lockfile" type="boolean">
@@ -246,6 +251,40 @@ On both surfaces values are quoted and escaped, such as `"srv" "--root" "/w"` an
 <Warning>
   `env` values are literal strings that ship inside the published facet. Never put a token, key, or other secret in one.
 </Warning>
+
+### Native plugins
+
+A facet can carry a host-native plugin for an adapter, such as Claude Code or Codex. Installing the facet writes the plugin files into the project under `.facets/native-plugins/<adapter>/` and registers them in that host's project-local settings (`.claude/settings.local.json` or `.codex/config.toml`). Only project scope is used.
+
+Activation is a separate decision from installing the facet. A registration new to this machine needs `--accept-native-plugins`, which is the same flag on [`facet add`](/cli/add), [`facet update`](/cli/update), and [`facet remove`](/cli/remove). It does not approve MCP servers, and `--accept-mcp` does not approve plugins. There is no prompt: without the flag the run fails before writing anything and lists each plugin as `facet -> adapter plugin package@version`.
+
+```sh
+facet info studio                           # see the native targets and files
+facet cat studio plugins/claude-code/bin/serve.sh   # read a script first
+facet install --accept-native-plugins
+```
+
+Files are written from the verified archive with the modes the manifest declares. Facets never runs them. The host decides what it does with the plugin the next time it loads the project.
+
+#### Outcomes
+
+The summary adds a line per change, such as `Native plugin studio added in claude-code (studio@0.6.1)` or `removed from claude-code`. `facet update --json` carries the same facts in an optional `native` member with `registered`, `retired`, and `pending`.
+
+A variant for an adapter that is not selected, or that has no native plugin support (OpenCode), is shown as `pending`, for example `Native plugin for studio@0.6.1 pending: codex is not selected`. Nothing is written for it. Select the adapter with [`facet adapter add`](/cli/adapters/add) and run `facet install` again.
+
+#### Ownership and removal
+
+Native files are owned by a machine-local receipt, not by `facets.lock`. Removing a facet deletes only the exact files the receipt lists, and only while they still match it. A host settings entry that Facets did not register is never changed. Re-running `facet install` repairs a receipt-owned file whose bytes or mode drifted, restoring the verified original. It refuses any file the receipt does not own, or that changed while the install ran, and leaves it untouched. After the last native facet is removed, Facets keeps an empty receipt that owns nothing, so unrelated files left under `.facets/native-plugins` do not block later installs. A project that never installed native plugins gets no receipt.
+
+If the adapter that registered a plugin is not selected, a run that would update or retire that plugin fails with the plugin listed, and writes nothing. Select the adapter and re-run.
+
+#### Recovery
+
+If native files exist under `.facets/native-plugins` but the receipt is missing, unreadable, or for another checkout, the run fails with the ownership problem listed and writes nothing. Nothing is deleted, and nothing is adopted automatically. The CLI has no in-place recovery switch. Prefer to restore the matching receipt from backup, then re-run `facet install`. If you clean up by hand instead, review first and remove only the generated native package and marketplace files under `.facets/native-plugins`, plus the related Facets-owned marketplace and plugin entries in `.claude/settings.local.json` (Claude Code) or `.codex/config.toml` (Codex). Leave all other host configuration and files intact. A receipt that is unusable must be addressed before you re-run, and a valid unrelated receipt must not be removed. Entries left in host settings after the files are gone make the retry fail as foreign or changed.
+
+<Note>
+  Native plugin facets are built as archive format `0.3`. A CLI or registry that cannot read `0.3` refuses them rather than installing the facet without its plugin. Other facets are unaffected.
+</Note>
 
 ## Troubleshooting
 

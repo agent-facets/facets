@@ -6,10 +6,12 @@ import {
   assembleTar,
   computeAssetHashes,
   computeContentHash,
+  computeNativeDigest,
   detectNamingCollisions,
   FACET_ARCHIVE_VERSION,
   FACET_MANIFEST_FILE,
   INNER_ARCHIVE_NAME,
+  NATIVE_FACET_ARCHIVE_VERSION,
   planArchiveEntries,
   type ResolvedFacetManifest,
   validateCompactFacets,
@@ -37,8 +39,10 @@ export interface BuildResult {
   ok: true
   data: ResolvedFacetManifest
   warnings: string[]
-  /** The emitted archive-format version (currently always `0.2`). */
+  /** The emitted archive-format version: `0.2`, or `0.3` only when `plugins` is declared. */
   facetVersion: number
+  /** `native.digest` of a `0.3` build; absent for every plugin-free build. */
+  nativeDigest?: string
   /** The complete .facet file bytes (outer uncompressed tar containing manifest + inner archive) */
   archiveBytes: Uint8Array
   integrity: string
@@ -235,12 +239,25 @@ export async function runBuildPipeline(
   // supplementary), derived from the shared plan above. `0.1`/`assets`
   // remains a legacy *consumer* input only; producers never emit it. There
   // is no runtime flag or conditional dual-format mode.
-  const buildManifest = {
-    facetVersion: FACET_ARCHIVE_VERSION,
-    archive: INNER_ARCHIVE_NAME,
-    integrity,
-    files: fileHashes,
-  }
+  // Native-bearing releases (a `plugins` declaration) alone use `0.3` with a
+  // `native.digest` recomputed from the declared descriptor and file hashes.
+  // The ordinary writer is unchanged: no `plugins` means `0.2`, no `native`.
+  const nativeDigest = manifest.plugins !== undefined ? computeNativeDigest(manifest.plugins, fileHashes) : undefined
+  const buildManifest =
+    nativeDigest !== undefined
+      ? {
+          facetVersion: NATIVE_FACET_ARCHIVE_VERSION,
+          archive: INNER_ARCHIVE_NAME,
+          integrity,
+          files: fileHashes,
+          native: { digest: nativeDigest },
+        }
+      : {
+          facetVersion: FACET_ARCHIVE_VERSION,
+          archive: INNER_ARCHIVE_NAME,
+          integrity,
+          files: fileHashes,
+        }
   const manifestJson = jsonFileText(buildManifest)
   const archiveBytes = assembleOuterTar(manifestJson, innerArchiveBytes)
 
@@ -250,7 +267,8 @@ export async function runBuildPipeline(
     ok: true,
     data: resolved,
     warnings,
-    facetVersion: FACET_ARCHIVE_VERSION,
+    facetVersion: buildManifest.facetVersion,
+    ...(nativeDigest !== undefined && { nativeDigest }),
     archiveBytes,
     integrity,
     archiveFilename,

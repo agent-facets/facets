@@ -180,6 +180,83 @@ export interface AssetCapability {
   planRemoval(request: PlanAssetRemovalRequest): Promise<PlanAssetRemovalResult>
 }
 
+/** One manifest file handed to `readManifest`: a path relative to the package root and its exact bytes. */
+export interface NativeManifestFile {
+  readonly path: string
+  readonly contents: Uint8Array
+}
+
+/** Identity and version a host-native manifest declares, validated by the adapter. */
+export interface NativeManifestInfo {
+  readonly identity: string
+  readonly version: string
+}
+
+/**
+ * One native plugin the host should know about: its native name and the
+ * package-root-relative path (forward slashes, no `..`, not absolute) where
+ * its content lives under the marketplace root. Paths are content-addressed by
+ * the engine, so a changed plugin arrives as the same name at a new path.
+ */
+export interface NativePluginTarget {
+  readonly name: string
+  readonly path: string
+}
+
+/**
+ * Request to plan registering native plugins with the host.
+ *
+ * `projectRoot` is the only definition of "this project". `desiredPlugins` is
+ * the complete set that should be registered afterwards; `previousPlugins` is
+ * the set the engine's verified state says it registered before, taken from a
+ * local receipt or verified recovery — never from the catalog or lock alone.
+ * A previous name absent from `desiredPlugins` is a removal and is reconciled
+ * even when `desiredPlugins` is empty. A key present in neither list is foreign
+ * and gives the adapter no authority: it is never removed or rewritten.
+ *
+ * `marketplaceName` and `marketplaceRoot` are project-generated.
+ * `previousMarketplaceRoot` is a comparison value only, supplied during a
+ * validated relocation; it is never a target of a mutation.
+ *
+ * Planning does no writes; the returned action is exact and project-bounded.
+ */
+export interface PlanNativeRegistrationRequest {
+  readonly projectRoot: string
+  readonly scope: Scope
+  readonly desiredPlugins: readonly NativePluginTarget[]
+  readonly previousPlugins: readonly NativePluginTarget[]
+  readonly marketplaceName: string
+  readonly marketplaceRoot: string
+  readonly previousMarketplaceRoot?: string
+}
+
+/** Structured failure for native planning. Planning never touches disk beyond reads or starts the host. */
+export type NativePlanFailure =
+  | { readonly code: 'unsupported-scope'; readonly scope: Scope }
+  | { readonly code: 'unknown-package'; readonly name: string }
+  | { readonly code: 'invalid-plugin-path'; readonly name: string; readonly path: string }
+  | { readonly code: 'io-failed'; readonly path: string; readonly message: string }
+  | { readonly code: 'unsupported-object'; readonly path: string; readonly detail: string }
+  | { readonly code: 'outside-project'; readonly path: string }
+
+export type PlanNativeRegistrationResult =
+  | { readonly ok: true; readonly action: FileMutationAction }
+  | { readonly ok: false; readonly failure: NativePlanFailure }
+
+/**
+ * Optional host capability: native facet planning.
+ *
+ * `readManifest` validates host manifest files and returns identity and
+ * version. `planRegistration` returns an exact, project-bounded
+ * `FileMutationAction` (every mutation targets a path inside `projectRoot`) or
+ * a structured failure. Neither may write, spawn the host, or otherwise mutate
+ * state; the caller executes the returned action and owns rollback.
+ */
+export interface NativeCapability {
+  readManifest(files: readonly NativeManifestFile[]): Validated<NativeManifestInfo>
+  planRegistration(request: PlanNativeRegistrationRequest): Promise<PlanNativeRegistrationResult>
+}
+
 /**
  * The full adapter contract. Returned by `defineAdapter()`.
  *
@@ -213,6 +290,12 @@ export interface Adapter {
    * when a project actually has servers.
    */
   readonly mcpServers: false | McpServerCapability
+
+  /**
+   * Optional native facet planning. Absent means the adapter is loose-only
+   * (for example first-party OpenCode); absence is not an error.
+   */
+  readonly plugins?: NativeCapability
 
   /**
    * Validate and enrich per-asset adapter metadata from a facet manifest.

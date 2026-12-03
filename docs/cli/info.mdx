@@ -13,6 +13,12 @@ Prints a summary of one <Tooltip tip="A versioned bundle of skills, agents, comm
 
 An installed facet is read from its installed copy. Any other facet is read from the registry's latest version, so you can see what it contains before adding it. See [Where the summary comes from](#where-the-summary-comes-from).
 
+## Flags
+
+<ResponseField name="--json" type="boolean">
+  Print a machine-readable summary to stdout instead of the text view: `schemaVersion`, `ok`, `name`, `version`, `description`, `source`, `counts`, and `nativePlugins`. A failure prints `{ "ok": false, "error": … }` on stdout and exits `1`. Invisible characters in publisher text are escaped as `\uXXXX`.
+</ResponseField>
+
 ## Examples
 
 ```sh
@@ -105,6 +111,12 @@ WEB: https://agentfacets.io/facets/mobbin
 An installed registry or Git facet is read from its copy in the local cache, and only after that copy is checked against the integrity recorded in `facets.lock`. If a registry facet's copy is missing or fails the check, the locked version's archive is downloaded from the registry and verified against `facets.lock` the same way [`facet install`](/cli/install) verifies it, and the summary is read from that. Nothing is written to the local cache, so the damaged copy is left as it is; run `facet install` to repair it. A Git facet with no usable copy is reported. A local facet is read from its source directory.
 
 A facet the project does not declare is read from the registry's latest version, with one request and no download; `facet cat` fetches a file's content only when it prints one. Private facets need [`facet login`](/cli/login).
+
+### Native plugin targets
+
+A facet that declares [native plugins](/specification/manifest#native-plugins) gets a `Native plugin targets` group. Each target is an adapter with its file count and how many of those files are executable, such as `claude-code  3 files · 1 executable`. The `--json` document lists every file with an `executable` flag and counts `nativePluginTargets`, `nativePluginFiles`, and `nativePluginExecutables`.
+
+Info only reads the manifest. It never runs a plugin file, and it does not tell you whether a host has the plugin registered. Registration is reported by [`facet install`](/cli/install#native-plugins). Each plugin file is listed under the manifest's files, so you can print it with [`facet cat`](/cli/cat) before you approve activation.
 
 ### Updates
 

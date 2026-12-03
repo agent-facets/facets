@@ -77,6 +77,31 @@ export function validateFacetManifest(bytes: Uint8Array | string): Validated<Fac
 }
 
 /**
+ * Validates a facet manifest for a native-bearing (`0.3`) archive: the
+ * current rules plus a required, non-empty `plugins` declaration. `0.3`
+ * applies only to native-bearing archives, so a manifest without plugins is
+ * rejected here rather than accepted as a mislabelled loose release.
+ */
+export function validateNativeFacetManifest(bytes: Uint8Array | string): Validated<FacetManifest> {
+  const result = validateFacetManifest(bytes)
+  if (!result.ok) return result
+  if (!result.data.plugins || Object.keys(result.data.plugins).length === 0) {
+    return {
+      ok: false,
+      errors: [
+        {
+          path: 'plugins',
+          message: 'A native-bearing (0.3) archive must declare at least one plugin.',
+          expected: 'a non-empty "plugins" declaration',
+          actual: 'no plugins',
+        },
+      ],
+    }
+  }
+  return result
+}
+
+/**
  * Validates a facet manifest under the frozen legacy `0.1` rules
  * (multi-segment asset names, no shared skill/command namespace, no
  * supplementary declarations). Used only when verifying legacy `0.1`

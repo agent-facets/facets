@@ -8,7 +8,13 @@ import { writeInstallFailureDetail } from '../../util/install-detail.ts'
 import { canPromptInteractively } from '../../util/interactive.ts'
 import { unsupportedManifestVersionError } from '../../util/unsupported-manifest-version.ts'
 import { ensureAdapters } from '../shared/ensure-adapters.ts'
-import { ACCEPT_MCP_FLAG, INSTALL_PIPELINE_FLAGS, mcpConsentPolicy } from '../shared/flags.ts'
+import {
+  ACCEPT_MCP_FLAG,
+  ACCEPT_NATIVE_FLAG,
+  INSTALL_PIPELINE_FLAGS,
+  mcpConsentPolicy,
+  nativePluginApproval,
+} from '../shared/flags.ts'
 import { installFailureDetail, installFailureFix } from '../shared/install-failure.ts'
 
 /**
@@ -42,6 +48,7 @@ export const removeCommand: Command = {
 
     const verbose = flags.verbose === true
     const acceptMcp = flags[ACCEPT_MCP_FLAG] === true
+    const acceptNative = flags[ACCEPT_NATIVE_FLAG] === true
 
     const names = args
     const projectRoot = process.cwd()
@@ -95,6 +102,7 @@ export const removeCommand: Command = {
             prepared,
             onStage,
             mcpConsent: mcpConsentPolicy({ acceptMcp, mayPrompt, resolve: resolveMcpConsent }),
+            ...nativePluginApproval(acceptNative),
             ...(verbose ? { onLog } : {}),
             ...(mayPrompt ? { resolveCollisions, resolveAssetTakeover } : {}),
             signal: controller.signal,

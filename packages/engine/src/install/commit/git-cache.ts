@@ -13,7 +13,7 @@ import type { OnLog, RunInstallFailure } from '../types.ts'
  *     (a coordinated bytes+sidecar rewrite). Hard failure.
  */
 export type GitCacheLookup =
-  | { kind: 'hit'; slotPath: string }
+  | { kind: 'hit'; slotPath: string; fileHashes: Readonly<Record<string, string>> }
   | { kind: 'miss' }
   | { kind: 'mismatch'; failure: RunInstallFailure }
 
@@ -66,5 +66,5 @@ export function auditedGitCacheLookup(
   }
 
   onLog(() => `[verbose]   cache hit ${lookup.path} (audited)`)
-  return { kind: 'hit', slotPath: lookup.path }
+  return { kind: 'hit', slotPath: lookup.path, fileHashes: { ...sidecar.assets } }
 }

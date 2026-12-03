@@ -738,7 +738,15 @@ function SuccessSummary({
   // it. Counting only writes would report "no changes" over a takeover the
   // user was asked to approve moments earlier.
   const takeoverWork = summary.mcp.takeovers.accepted
+  // Native plugins are their own change for the same reason: a run whose only
+  // work was registering or retiring a host plugin leaves every facet
+  // `unchanged`.
+  const nativeWork =
+    (result.native?.registered.filter((plugin) => plugin.status !== 'unchanged').length ?? 0) +
+    (result.native?.retired.length ?? 0) +
+    (result.native?.pending.length ?? 0)
   const isNoOp =
+    nativeWork === 0 &&
     summary.facets.installed === 0 &&
     summary.facets.updated === 0 &&
     summary.facets.repaired === 0 &&
@@ -844,6 +852,28 @@ function SuccessSummary({
             MCP server <Text color={THEME.success}>{note.effectiveName}</Text> {note.status} in{' '}
             {note.adapters.join(', ')}
             {note.takenOver && <Text color={THEME.caution}> (took over an existing entry)</Text>}
+          </Text>
+        ))}
+        {/* Native plugins: what is registered, what was retired, and what no
+            selected host could take yet. Pending is never hidden. */}
+        {(result.native?.registered ?? [])
+          .filter((plugin) => plugin.status !== 'unchanged')
+          .map((plugin) => (
+            <Text key={`native:${plugin.adapter}:${plugin.facet}`} color={THEME.hint}>
+              Native plugin <Text color={THEME.success}>{plugin.package}</Text> {plugin.status} in {plugin.adapter} (
+              {plugin.facet}@{plugin.version})
+            </Text>
+          ))}
+        {(result.native?.retired ?? []).map((plugin) => (
+          <Text key={`native-retired:${plugin.adapter}:${plugin.facet}`} color={THEME.hint}>
+            Native plugin <Text color={THEME.success}>{plugin.package}</Text> removed from {plugin.adapter} (
+            {plugin.facet})
+          </Text>
+        ))}
+        {(result.native?.pending ?? []).map((entry) => (
+          <Text key={`native-pending:${entry.adapter}:${entry.facet}`} color={THEME.caution}>
+            Native plugin for {entry.facet}@{entry.version} pending: {entry.adapter}{' '}
+            {entry.reason === 'adapter-not-selected' ? 'is not selected' : 'has no native plugin support'}
           </Text>
         ))}
         {/* The remedy has to be one the user can still act on. By the time

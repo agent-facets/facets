@@ -1,6 +1,6 @@
 import { ADAPTER_API_VERSION } from './api-version.ts'
 import type { McpServerCapability } from './mcp-servers.ts'
-import type { Adapter, AdapterDefinition, AssetCapability } from './types.ts'
+import type { Adapter, AdapterDefinition, AssetCapability, NativeCapability } from './types.ts'
 
 /**
  * Whether a value is a complete asset capability.
@@ -22,6 +22,13 @@ function isCompleteAssetCapability(value: unknown): value is AssetCapability {
 function isCompleteMcpServerCapability(value: unknown): value is McpServerCapability {
   if (typeof value !== 'object' || value === null) return false
   return typeof (value as Record<string, unknown>).plan === 'function'
+}
+
+/** Whether a value is a complete native capability. */
+function isCompleteNativeCapability(value: unknown): value is NativeCapability {
+  if (typeof value !== 'object' || value === null) return false
+  const capability = value as Record<string, unknown>
+  return typeof capability.readManifest === 'function' && typeof capability.planRegistration === 'function'
 }
 
 /**
@@ -69,6 +76,12 @@ export function defineAdapter(definition: AdapterDefinition): Adapter {
     )
   }
 
+  if (definition.plugins !== undefined && !isCompleteNativeCapability(definition.plugins)) {
+    throw new Error(
+      'defineAdapter: "plugins" is optional but, when present, must be an object with "readManifest" and "planRegistration" functions',
+    )
+  }
+
   const adapter: Adapter = {
     name: definition.name,
 
@@ -78,6 +91,7 @@ export function defineAdapter(definition: AdapterDefinition): Adapter {
 
     assets: definition.assets,
     mcpServers: definition.mcpServers,
+    ...(definition.plugins === undefined ? {} : { plugins: definition.plugins }),
 
     buildAssetMetadata: definition.buildAssetMetadata.bind(definition),
   }

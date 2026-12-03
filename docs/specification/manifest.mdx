@@ -96,6 +96,10 @@ Every top-level field of `facet.json`. The `name` and `version` fields MUST be p
   Top-level [supplementary files](#supplementary-files): exact repo-relative paths to non-asset files that ship in the archive but never materialize, such as `README.md` or `LICENSE`. Exact paths only, with no globs. Every path MUST satisfy the [portable path grammar](/specification/archive#content-rules) and MUST NOT resolve under `skills/` (skill companions are declared in their skill's own `files`).
 </ResponseField>
 
+<ResponseField name="plugins" type="map of string → plugin descriptor">
+  Adapter name → [native plugin payload](#native-plugins) for that host. A manifest that declares `plugins` is released as [archive format `0.3`](/specification/archive#native-bearing-archives). `plugins` alone counts as a deliverable.
+</ResponseField>
+
 <ResponseField name="facets" type="array of facets entries">
   References to other facets (`name@version` strings or selective entries). Schema-validated only: build does not resolve the references, and [`facet add`](/cli/add) rejects sources that declare a non-empty `facets` array.
 </ResponseField>
@@ -289,3 +293,33 @@ Supplementary files are declared as **exact paths only**, with no globs, and eac
 <Warning>
 A CLI older than the first `0.2`-producing release tolerates the `files` fields but omits their bytes when it builds, producing a declared-but-empty facet. Build with a current release so declared files actually ship.
 </Warning>
+
+## Native plugins
+
+A facet MAY ship a host-native plugin per adapter. The payload is opaque to Facets: the adapter-specific manifest, scripts, and any other files the host needs.
+
+```json facet.json
+{
+  "name": "studio",
+  "version": "0.6.1",
+  "description": "Studio panel",
+  "plugins": {
+    "claude-code": {
+      "files": [".claude-plugin/plugin.json", "skills/panel/SKILL.md", "bin/serve.sh"],
+      "executables": ["bin/serve.sh"]
+    }
+  }
+}
+```
+
+<ResponseField name="plugins.<adapter>.files" type="array of string" required>
+  Exact paths relative to `plugins/<adapter>/` in the archive, with no globs, at least one. Each MUST satisfy the [portable path grammar](/specification/archive#content-rules).
+</ResponseField>
+
+<ResponseField name="plugins.<adapter>.executables" type="array of string">
+  The subset of `files` that is executable. Each entry MUST be an exact member of `files` and listed once. Executability is a declaration: the installed mode is `755` for these and `644` for every other file.
+</ResponseField>
+
+The facet version and the host plugin's own version are separate. The adapter reads the identity and version from the host manifest, and the installer records both. Whether a host plugin is activated is decided at [install time](/specification/install#native-plugins), not by the manifest.
+
+A payload is never run by Facets. Info, cat, build, and install only read it.

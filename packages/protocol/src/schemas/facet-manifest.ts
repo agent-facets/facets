@@ -40,6 +40,16 @@ const CommandDescriptor = type({
   'adapters?': type.Record('string', 'unknown'),
 })
 
+/**
+ * Native plugin payload for one adapter. Paths are relative to the implicit
+ * `plugins/<adapter>/`; `executables` must be an exact subset of `files`
+ * (enforced in `planArchiveEntries`, error `plugin-executable-not-file`).
+ */
+const PluginDescriptor = type({
+  files: 'string[]',
+  'executables?': 'string[]',
+})
+
 /** Selective facets entry — cherry-pick specific assets from another facet */
 const SelectiveFacetsEntry = type({
   name: 'string',
@@ -110,6 +120,9 @@ export const FacetManifestSchema = type({
   // Must not resolve under skills/ — skill companions have exactly one
   // declaration site (design D1).
   'files?': 'string[]',
+  // Native plugin payloads, keyed by adapter. A facet declaring plugins is
+  // native-bearing and is released as archive format 0.3.
+  'plugins?': type.Record('string', PluginDescriptor),
 }).narrow((data, ctx) => {
   // Constraint 0: the facet identity name must be a valid facet name. Either
   // an unscoped slug (`cowsay`) or a scoped `@scope/name` (`@julian/cowsay`).
@@ -133,8 +146,15 @@ export const FacetManifestSchema = type({
   const hasCommands = data.commands && Object.keys(data.commands).length > 0
   const hasFacets = data.facets && data.facets.length > 0
   const hasServers = data.servers && Object.keys(data.servers).length > 0
+  const hasPlugins = data.plugins && Object.keys(data.plugins).length > 0
 
-  if (!hasSkills && !hasAgents && !hasCommands && !hasFacets && !hasServers) {
+  // An explicit empty `plugins` object is never a valid declaration: it would
+  // select the native archive format with nothing to ship.
+  if (data.plugins !== undefined && Object.keys(data.plugins).length === 0) {
+    ctx.mustBe('plugins: must declare at least one adapter when present')
+  }
+
+  if (!hasSkills && !hasAgents && !hasCommands && !hasFacets && !hasServers && !hasPlugins) {
     ctx.mustBe('Manifest must include at least one deliverable (skills, agents, commands, facets, or servers)')
   }
 

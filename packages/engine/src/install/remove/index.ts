@@ -4,7 +4,7 @@ import type { AssetTakeoverResolver } from '../asset-takeover.ts'
 import type { CollisionResolver } from '../commit/compose.ts'
 import type { McpConsentPolicy } from '../mcp/consent.ts'
 import { runInstall } from '../run-install.ts'
-import type { InstallOperation, OnLog, Removal, RunInstallResult, StageEvent } from '../types.ts'
+import type { InstallOperation, NativePluginApproval, OnLog, Removal, RunInstallResult, StageEvent } from '../types.ts'
 import { prepareRemove, type RemovePrepareFailure, type RemovePrepareResult } from './prepare.ts'
 
 export type { RemovePrepareFailure, RemovePrepareResult }
@@ -49,6 +49,8 @@ export interface RunRemoveOptions {
    * non-interactive behavior.
    */
   resolveAssetTakeover?: AssetTakeoverResolver
+  /** Native plugin approval, forwarded to `runInstall`. */
+  nativeApproval?: NativePluginApproval
 }
 
 /**
@@ -98,6 +100,7 @@ export async function runRemove(opts: RunRemoveOptions): Promise<RunRemoveResult
     ...(opts.resolveCollisions ? { resolveCollisions: opts.resolveCollisions } : {}),
     ...(opts.mcpConsent ? { mcpConsent: opts.mcpConsent } : {}),
     ...(opts.resolveAssetTakeover ? { resolveAssetTakeover: opts.resolveAssetTakeover } : {}),
+    ...(opts.nativeApproval ? { nativeApproval: opts.nativeApproval } : {}),
   }
   const operation: InstallOperation = isNonEmpty(removals)
     ? { kind: 'remove', removals, ...interactions }

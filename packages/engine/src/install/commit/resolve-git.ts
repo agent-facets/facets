@@ -7,6 +7,7 @@ import { type CacheIdentity, cachePutVerified } from '../../cache/index.ts'
 import { cloneFacetGitSource } from '../../sources/facet/resolve-git.ts'
 import type { Source } from '../../sources/facet/types.ts'
 import { cloneFailureToRunInstall } from '../clone-failure.ts'
+import { type NativeSourceExpectation, readNativeVariants } from '../native-plugin-source.ts'
 import { resolveCloneRef } from '../resolve-clone-ref.ts'
 import type { OnLog, StageEvent } from '../types.ts'
 import { buildVerifiedAssetPlan, readSkillCompanionBytes } from '../verified-asset-plan.ts'
@@ -55,7 +56,12 @@ export async function resolveGitFacet(args: ResolveGitFacetArgs): Promise<Resolv
    * commit is pinned.
    */
   type Acquisition =
-    | { kind: 'audited-hit'; dir: string; locked: SupportedLockfileFacet }
+    | {
+        kind: 'audited-hit'
+        dir: string
+        locked: SupportedLockfileFacet
+        fileHashes: Readonly<Record<string, string>>
+      }
     | { kind: 'cloned'; dir: string; commit: string }
 
   let acquisition: Acquisition | undefined
@@ -80,7 +86,12 @@ export async function resolveGitFacet(args: ResolveGitFacetArgs): Promise<Resolv
     }
     if (lookup.kind === 'hit') {
       // No cleanup — cache entries are durable.
-      acquisition = { kind: 'audited-hit', dir: lookup.slotPath, locked: effectiveLocked }
+      acquisition = {
+        kind: 'audited-hit',
+        dir: lookup.slotPath,
+        locked: effectiveLocked,
+        fileHashes: lookup.fileHashes,
+      }
     }
   }
 
@@ -107,7 +118,12 @@ export async function resolveGitFacet(args: ResolveGitFacetArgs): Promise<Resolv
     if (!content.ok) return content
 
     let identity: { source: LockfileSource; version: string; integrity: string }
+    // Authenticated per-file hashes for the native read: the audited sidecar
+    // on a hit, the build's own map on a fresh clone.
+    let nativeExpected: NativeSourceExpectation | undefined
     if (acquisition.kind === 'audited-hit') {
+      // The map captured by the audit itself; the sidecar is never reread.
+      nativeExpected = { hashes: acquisition.fileHashes }
       // An audited hit already proved the slot reproduces the locked
       // integrity, so the locked identity carries forward in both modes.
       const { locked } = acquisition
@@ -174,6 +190,7 @@ export async function resolveGitFacet(args: ResolveGitFacetArgs): Promise<Resolv
       }
       sourceDir = putResult.path
       cleanup = undefined
+      nativeExpected = { hashes: buildResult.fileHashes, nativeDigest: buildResult.nativeDigest }
       onLog(() => `[verbose]   cached ${facetName}@${buildResult.data.version} from clone`)
 
       // This branch is NOT frozen-exclusive in reverse: a frozen install
@@ -214,10 +231,16 @@ export async function resolveGitFacet(args: ResolveGitFacetArgs): Promise<Resolv
       return { ok: false, failure: { code: 'BUILD_FAILED', facet: facetName, errors: companionBytes.errors } }
     }
 
+    const native = readNativeVariants(sourceDir, content.manifest, nativeExpected ?? { hashes: {} })
+    if (!native.ok) {
+      return { ok: false, failure: { code: 'BUILD_FAILED', facet: facetName, errors: native.errors } }
+    }
+
     return {
       ok: true,
       value: {
         ...identity,
+        native: native.variants,
         resolved: content.resolved,
         plan: built.plan,
         companionBytes: companionBytes.companions,

@@ -4,6 +4,7 @@ import { verifyLockfileOneCheck } from '@agent-facets/protocol'
 import { runBuildPipeline } from '../../build/pipeline.ts'
 import { resolveLocalFacetSource } from '../../sources/facet/resolve-local.ts'
 import type { Source } from '../../sources/facet/types.ts'
+import { readNativeVariants } from '../native-plugin-source.ts'
 import type { OnLog, StageEvent } from '../types.ts'
 import { buildVerifiedAssetPlan, readSkillCompanionBytes } from '../verified-asset-plan.ts'
 import { buildLockfileSource, loadFacetContent } from './finalize-facet.ts'
@@ -108,10 +109,19 @@ export async function resolveLocalFacet(args: ResolveLocalFacetArgs): Promise<Re
     return { ok: false, failure: { code: 'BUILD_FAILED', facet: facetName, errors: companionBytes.errors } }
   }
 
+  const native = readNativeVariants(local.dir, content.manifest, {
+    hashes: buildResult.fileHashes,
+    nativeDigest: buildResult.nativeDigest,
+  })
+  if (!native.ok) {
+    return { ok: false, failure: { code: 'BUILD_FAILED', facet: facetName, errors: native.errors } }
+  }
+
   return {
     ok: true,
     value: {
       ...identity,
+      native: native.variants,
       resolved: content.resolved,
       plan: built.plan,
       companionBytes: companionBytes.companions,

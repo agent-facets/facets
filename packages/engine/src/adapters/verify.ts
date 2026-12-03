@@ -29,7 +29,8 @@ export interface VerifiedAdapter {
  *   6. `invalid-name` / `invalid-shape` — the verified adapter object is
  *      missing its name or a required asset method.
  *   7. `invalid-capability` — the object satisfies the asset contract but not
- *      the additional shape its declared API promises.
+ *      the additional shape its declared API promises, including an optional
+ *      `plugins` capability that is present but not complete.
  *
  * A compatibility contradiction is classified before any adapter
  * contract method could be invoked; verification never calls one.
@@ -182,8 +183,37 @@ export async function verifyAdapter(
     }
   }
 
+  // 8. Optional native capability. Absent is valid (a loose-only adapter);
+  // present, it must be complete. defineAdapter checks the same shape for SDK
+  // callers; a bundle built by anything else is checked here.
+  const plugins = safeRead(adapter, 'plugins')
+  if (!plugins.ok) {
+    return {
+      ok: false,
+      failure: {
+        kind: 'invalid-capability',
+        adapter: declaredName,
+        bundlePath,
+        api: classified.api,
+        detail: '"plugins" could not be read',
+      },
+    }
+  }
+  if (plugins.value !== undefined) {
+    const detail = checkCapabilityShape(plugins.value, 'plugins', NATIVE_OPERATIONS)
+    if (detail !== null) {
+      return {
+        ok: false,
+        failure: { kind: 'invalid-capability', adapter: declaredName, bundlePath, api: classified.api, detail },
+      }
+    }
+  }
+
   return { ok: true, verified: { adapter: candidate as Adapter } }
 }
+
+/** What an optional `plugins` capability must expose when present. */
+const NATIVE_OPERATIONS = ['readManifest', 'planRegistration'] as const
 
 /**
  * The capability members a current adapter declares, and what each must expose
@@ -206,9 +236,9 @@ const CAPABILITIES = [
  * adapters built with the factory, and this covers the rest.
  */
 function checkCapabilityShape(value: unknown, field: string, operations: readonly string[]): string | null {
-  if (value === false) return null
+  if (value === false && field !== 'plugins') return null
   if (typeof value !== 'object' || value === null) {
-    return `"${field}" must be false or a capability object`
+    return `"${field}" must be ${field === 'plugins' ? 'absent or' : 'false or'} a capability object`
   }
   const capability = value as Record<string, unknown>
   for (const operation of operations) {

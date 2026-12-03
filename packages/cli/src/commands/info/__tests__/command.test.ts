@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { FacetView, LoadFacetViewResult } from '@agent-facets/engine'
 import * as engine from '@agent-facets/engine'
 import type { FacetManifest, MaterializationDisposition } from '@agent-facets/protocol'
@@ -63,9 +66,12 @@ afterEach(() => {
 })
 
 /** Run `facet info` on the plain-text path; never inherits the runner's own TTY. */
-async function run(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+async function run(
+  args: string[],
+  flags: Record<string, unknown> = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
   const { result, stderr } = await withTTY(false, () =>
-    captureStderr(() => captureStdout(() => infoCommand.run(args, {}))),
+    captureStderr(() => captureStdout(() => infoCommand.run(args, flags), { raw: flags.json === true })),
   )
   return { code: result.result, stdout: result.stdout, stderr }
 }
@@ -125,6 +131,162 @@ describe('facet info — installed facet', () => {
     loaderReturns({ ok: true, view: fakeView() })
     const { stdout } = await run(['cowsay'])
     expect(stdout).not.toContain('UPDATE AVAILABLE')
+  })
+})
+
+describe('facet info — native plugin targets', () => {
+  const plugins = {
+    codex: { files: ['plugin.json', 'scripts/status'], executables: ['scripts/status'] },
+    'claude-code': { files: ['.claude-plugin/plugin.json'] },
+  }
+  const manifest = { name: 'brigade', version: '0.55.0', plugins }
+
+  test('shows target and per-target file counts for a plugin-only facet without reading its files', async () => {
+    loaderReturns({
+      ok: true,
+      view: {
+        ...fakeView(),
+        name: manifest.name,
+        version: manifest.version,
+        manifest,
+        readFile: async () => expect.unreachable('info should not read native plugin files'),
+      },
+    })
+    const { code, stdout, stderr } = await run(['brigade'])
+    expect(code).toBe(0)
+    expect(stderr).toBe('')
+    expect(stdout).toContain('Native plugin targets (2)')
+    expect(stdout).toMatch(/codex\s+2 files · 1 executable/)
+    expect(stdout).toMatch(/claude-code\s+1 file · 0 executables/)
+    expect(stdout).not.toContain('Skills (')
+    expect(stdout).toContain('Files (1)')
+  })
+
+  test('emits a single JSON inventory with exact declared paths and counts', async () => {
+    const file = 'notes/marked\u202efile.md'
+    const pluginOnly = {
+      ...manifest,
+      plugins: { ...plugins, 'claude-code': { files: ['.claude-plugin/plugin.json', file] } },
+    }
+    loaderReturns({
+      ok: true,
+      view: {
+        ...fakeView(),
+        name: manifest.name,
+        version: manifest.version,
+        manifest: pluginOnly,
+        origin: { kind: 'registry-latest' },
+        readFile: async () => expect.unreachable('JSON inventory should not fetch plugin files'),
+      },
+    })
+    const { code, stdout, stderr } = await run(['brigade'], { json: true })
+    expect(code).toBe(0)
+    expect(stderr).toBe('')
+    expect(stdout).not.toContain('\u202e')
+    expect(JSON.parse(stdout)).toEqual({
+      schemaVersion: '1',
+      ok: true,
+      name: 'brigade',
+      version: '0.55.0',
+      source: { kind: 'registry-latest' },
+      counts: {
+        skills: 0,
+        commands: 0,
+        agents: 0,
+        mcpServers: 0,
+        nativePluginTargets: 2,
+        nativePluginFiles: 4,
+        nativePluginExecutables: 1,
+        declaredFiles: 5,
+      },
+      nativePlugins: [
+        {
+          adapter: 'codex',
+          files: [
+            { path: 'plugins/codex/plugin.json', executable: false },
+            { path: 'plugins/codex/scripts/status', executable: true },
+          ],
+        },
+        {
+          adapter: 'claude-code',
+          files: [
+            { path: 'plugins/claude-code/.claude-plugin/plugin.json', executable: false },
+            { path: `plugins/claude-code/${file}`, executable: false },
+          ],
+        },
+      ],
+    })
+  })
+
+  test('counts native and loose payloads independently without exposing environment declarations', async () => {
+    loaderReturns({ ok: true, view: { ...fakeView(), manifest: { ...MANIFEST, plugins } } })
+    const { stdout } = await run(['cowsay'], { json: true })
+    expect(JSON.parse(stdout).counts).toEqual({
+      skills: 1,
+      commands: 2,
+      agents: 1,
+      mcpServers: 2,
+      nativePluginTargets: 2,
+      nativePluginFiles: 3,
+      nativePluginExecutables: 1,
+      declaredFiles: 11,
+    })
+    expect(stdout).not.toContain('secret-value')
+  })
+})
+
+describe('facet info — read-only inspection of native payloads', () => {
+  const FILE_MARKER = 'PLUGIN-BODY-MARKER-7f3a'
+  const ENV_MARKER = 'MCP-ENV-MARKER-91bc'
+  const view = (): FacetView => ({
+    ...fakeView(),
+    name: 'brigade',
+    version: '0.55.0',
+    manifest: {
+      name: 'brigade',
+      version: '0.55.0',
+      servers: { local: { type: 'stdio', command: 'npx', args: ['x'], env: { API_TOKEN: ENV_MARKER } } },
+      plugins: { codex: { files: ['plugin.json', 'scripts/status'], executables: ['scripts/status'] } },
+    },
+    readFile: async () => ({ ok: true, kind: 'text', content: FILE_MARKER }),
+  })
+
+  test('R1: neither marker reaches stdout or stderr, and nothing is written to the project', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'info-readonly-'))
+    const cwd = spyOn(process, 'cwd').mockReturnValue(root)
+    try {
+      loaderReturns({ ok: true, view: view() })
+      // The human view keeps showing a server's env as before; only --json must omit it.
+      for (const [flags, markers] of [
+        [{ json: true }, [FILE_MARKER, ENV_MARKER]],
+        [{}, [FILE_MARKER]],
+      ] as const) {
+        const { code, stdout, stderr } = await run(['brigade'], flags)
+        expect(code).toBe(0)
+        for (const marker of markers) {
+          expect(stdout).not.toContain(marker)
+          expect(stderr).not.toContain(marker)
+        }
+      }
+      expect(readdirSync(root)).toEqual([])
+    } finally {
+      cwd.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('E1: JSON reports exact declared paths and executable flags for the native host', async () => {
+    loaderReturns({ ok: true, view: view() })
+    const { stdout } = await run(['brigade'], { json: true })
+    expect(JSON.parse(stdout).nativePlugins).toEqual([
+      {
+        adapter: 'codex',
+        files: [
+          { path: 'plugins/codex/plugin.json', executable: false },
+          { path: 'plugins/codex/scripts/status', executable: true },
+        ],
+      },
+    ])
   })
 })
 
@@ -366,6 +528,17 @@ describe('facet info — errors', () => {
     const { code, stderr } = await run(['cowsay'])
     expect(code).toBe(1)
     expect(stderr).toContain('facet install')
+  })
+
+  test('a failed JSON request still emits one machine-readable document', async () => {
+    const { code, stdout, stderr } = await run([], { json: true })
+    expect(code).toBe(1)
+    expect(stderr).toBe('')
+    expect(JSON.parse(stdout)).toMatchObject({
+      schemaVersion: '1',
+      ok: false,
+      error: { fix: 'run: facet info <name>' },
+    })
   })
 })
 

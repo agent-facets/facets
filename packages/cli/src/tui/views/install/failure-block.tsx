@@ -20,7 +20,7 @@ import {
   lockedCollisionClaimants,
 } from '../../../util/collision-report.ts'
 import { contributionKey, describeContribution } from '../../../util/contribution.ts'
-import { describeRemovalMigration } from '../../../util/install-detail.ts'
+import { describeNativeFailure, describeRemovalMigration } from '../../../util/install-detail.ts'
 import { describeRollbackIssue, diskStateSentence } from '../../../util/install-outcome.ts'
 import {
   describeApprovalHeading,
@@ -848,6 +848,17 @@ function failureDetail(failure: RunInstallFailure): React.JSX.Element {
           <Text color={THEME.hint}> configuring one MCP file from two adapters is not supported</Text>
         </Box>
       )
+    case 'NATIVE_PLUGINS_REFUSED':
+      return (
+        <Box flexDirection="column" marginTop={1}>
+          <Text color={THEME.warning} bold>
+            ✕ native plugin registration was refused
+          </Text>
+          {describeNativeFailure(failure.failure).map((line) => (
+            <Text key={line}> {line}</Text>
+          ))}
+        </Box>
+      )
     case 'MCP_NATIVE_STATE_DRIFT':
       return (
         <Box flexDirection="column" marginTop={1}>
@@ -879,6 +890,8 @@ function describeTransactionSubject(subject: TransactionSubject): string {
       return `${subject.asset.scope} ${subject.asset.type} “${subject.asset.name}” for ${subject.facet} (${subject.adapter})`
     case 'mcp':
       return `${subject.adapter}'s MCP configuration`
+    case 'native-plugins':
+      return 'native plugin packages, host registrations, and ownership receipt'
     case 'project-files':
       return "the project's manifest, lockfile, and install receipt"
   }

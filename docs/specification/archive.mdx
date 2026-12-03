@@ -16,11 +16,15 @@ An uncompressed tar with exactly two entries.
 <ResponseField name="build-manifest.json" type="JSON" required>
   `facetVersion` (the archive format this artifact conforms to), `archive` (the inner entry name), `integrity` (the canonical fingerprint as `sha256:` and 64 hex characters), and `files` (a map of every inner-archive entry path to its `sha256:<hex>` hash).
 
-  The current format is `0.2`, where `archive` MUST be the literal `archive.tar.gz` and per-entry hashes live in `files`. The legacy `0.1` format is accepted during the compatibility window and carries an `assets` map instead. The two are dispatched by exact match on `facetVersion`, never by ordering, and neither shape is reinterpreted as the other.
+  The current format is `0.2`, where `archive` MUST be the literal `archive.tar.gz` and per-entry hashes live in `files`. The legacy `0.1` format is accepted during the compatibility window and carries an `assets` map instead. A facet that declares native `plugins` uses `0.3`, described [below](#native-bearing-archives). The two are dispatched by exact match on `facetVersion`, never by ordering, and neither shape is reinterpreted as the other.
 </ResponseField>
 
 <ResponseField name="archive.tar.gz" type="gzip" required>
   The gzip-compressed inner archive carrying the content.
+</ResponseField>
+
+<ResponseField name="native" type="object">
+  Present only in the native-bearing format `0.3`: `{ "digest": "sha256:<64 hex>" }`. See [Native-bearing archives](#native-bearing-archives).
 </ResponseField>
 
 The outer tar MUST be uncompressed, so the build manifest can be read without decompressing the inner archive.
@@ -74,3 +78,31 @@ The expected set is derived from the embedded manifest, never from the build man
 Legacy `0.1` archives are checked by reconciling declared against present entries in both directions, then confirming outer exclusivity against the embedded manifest.
 
 This is what keeps the supply-chain guarantee intact: an archive cannot carry an undeclared file that lands on disk at install time.
+
+## Native-bearing archives
+
+A facet whose manifest declares [`plugins`](/specification/manifest#native-plugins) is released as format `0.3`. A facet without `plugins` is still released as `0.2`, with no `native` member and no other change. The `0.3` build manifest has the `0.2` shape (`archive`, `integrity`, `files`) plus `native.digest`, and MUST NOT carry an `assets` map.
+
+Each plugin file is an archive-only entry at `plugins/<adapter>/<path>`. It is never a loose asset. Membership still derives from the embedded `facet.json`, so a `files` key that is not a declared plugin file is rejected.
+
+### Native digest
+
+`native.digest` binds what a host would load. It is the SHA-256 of a canonical JSON document built from the plugin descriptor with adapters and files sorted by path, each file's declared mode, and each file's verified content hash. A verifier MUST recompute it from the embedded manifest and the verified per-file hashes, and MUST reject an archive whose recorded digest differs. Declaration order is not significant.
+
+Modes are facts of the declaration, not of the tar header. A declared executable is mode `755` and every other plugin file is `644`. Tar metadata stays fixed (mode `644`), and a consumer MUST take the mode from the declaration and never from the mode bits of an extracted file.
+
+### Rejections
+
+A verifier MUST reject:
+
+- a `0.2` archive, or a legacy manifest, that declares `plugins`: the payload would otherwise be lost silently;
+- an `executables` entry that is not an exact member of the same adapter's `files`, or is listed twice;
+- an adapter name that is not a single valid name segment, and a plugin with no files;
+- an explicit empty `plugins` object;
+- in a manifest that declares plugins, a top-level `files` entry that is `plugins` or resolves under `plugins/`.
+
+The `plugins` root is reserved only by a native-bearing manifest. A `0.1` or `0.2` archive without `plugins` MAY declare a regular file named `plugins` or `plugins/reference.txt` as an ordinary archive-only `files` entry, and `assets/plugins/reference.txt` is never reserved.
+
+### Older readers
+
+`0.3` is deliberately outside the set of formats a pre-native consumer supports, so an older reader reports it as unsupported with the versions it does support instead of installing the facet without its native payload. Publishing a `0.3` archive to the public registry waits for a published protocol release that reads it. See [Install](/specification/install#native-plugins).

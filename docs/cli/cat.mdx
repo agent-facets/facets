@@ -54,10 +54,13 @@ Errors go to stderr, so stdout only ever holds the file.
 | File path | `commands/cowsay.md` | That exact file |
 | Declared file | `README.md`, `skills/review/references/api.md` | A file listed in the manifest's `files` |
 | Manifest | `facet.json` | The facet's manifest |
+| Native plugin file | `plugins/claude-code/bin/serve.sh` | A file declared under the manifest's [`plugins`](/specification/manifest#native-plugins) |
 
 When a declared file's path is exactly the same as an asset's name, the file path wins; select the asset by its file path instead, such as `commands/cowsay.md`. A path that starts with `-` goes after `--`, as in `facet cat cowsay -- -notes.md`, so it is not read as a flag. The commands `facet info` prints already account for both.
 
 Only `facet.json` and the files the manifest declares can be selected. Anything else, including paths with `..`, is reported as matching nothing. For a facet read from a directory on this machine, a declared file that is a link, or that resolves outside the facet's directory, is refused.
+
+A native plugin file is printed as text exactly as published, so you can read a script before you approve [native plugin activation](/cli/install#native-plugins). Printing it never runs it. A binary plugin file is refused like any other binary file, and a path under `plugins/` that the manifest does not declare matches nothing.
 
 ## See also
 

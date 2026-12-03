@@ -68,6 +68,13 @@ export const LegacyFacetManifestSchema = type({
     ctx.mustBe('a legacy manifest without a "servers" declaration')
   }
 
+  // Native activation cannot be expressed in a loose format: a legacy
+  // manifest that claims plugins fails instead of installing with the
+  // native payload silently lost.
+  if (Object.hasOwn(data, 'plugins')) {
+    ctx.mustBe('a legacy manifest without a "plugins" declaration')
+  }
+
   const facetName = validateFacetName(data.name)
   if (!facetName.ok) {
     ctx.mustBe(`a valid facet name: ${facetName.reason}`)

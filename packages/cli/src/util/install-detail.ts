@@ -1,5 +1,10 @@
-import type { RemovalMigrationContext, RollbackOutcome, RunInstallFailure } from '@agent-facets/engine'
-import { ACCEPT_MCP_FLAG } from '../commands/shared/flags.ts'
+import type {
+  NativePluginFailure,
+  RemovalMigrationContext,
+  RollbackOutcome,
+  RunInstallFailure,
+} from '@agent-facets/engine'
+import { ACCEPT_MCP_FLAG, ACCEPT_NATIVE_FLAG } from '../commands/shared/flags.ts'
 import { formatMaterializationDetail } from './collision-report.ts'
 import { describeRollbackIssue, hasPreservedConflicts } from './install-outcome.ts'
 import {
@@ -34,6 +39,38 @@ export function writeInstallFailureDetail(
   if (!detail) return false
   process.stderr.write(detail)
   return true
+}
+
+/**
+ * One line per fact a refused native plugin plan carries: which plugins need
+ * approval, which host holds what, which file blocks the change.
+ */
+export function describeNativeFailure(failure: NativePluginFailure): string[] {
+  switch (failure.code) {
+    case 'approval-required':
+      return [
+        `native plugin activation needs approval (--${ACCEPT_NATIVE_FLAG}); nothing was written:`,
+        ...failure.candidates.map(
+          (entry) => `  ${entry.facet} -> ${entry.adapter} plugin ${entry.package}@${entry.version}`,
+        ),
+      ]
+    case 'conflict':
+      return [
+        `native plugin conflict${failure.facet ? ` for ${failure.facet}` : ''}${failure.adapter ? ` (${failure.adapter})` : ''}: ${failure.detail}`,
+      ]
+    case 'blocked-by-unavailable-adapter':
+      return [
+        'native plugin claims are held by a host that is not available to this run:',
+        ...failure.retirements.map((ref) => `  would retire ${ref.facet ?? ref.package} (${ref.adapter})`),
+        ...failure.updates.map((ref) => `  would update ${ref.facet ?? ref.package} (${ref.adapter})`),
+      ]
+    case 'recovery-required':
+    case 'recovery-refused':
+    case 'io-failed':
+      return [`native plugin ownership: ${failure.detail}`]
+    case 'registration-failed':
+      return [`${failure.adapter} could not plan its native plugin registration: ${failure.detail}`]
+  }
 }
 
 /**
@@ -75,6 +112,9 @@ export function formatInstallFailureDetail(
       // Without this the only trace on stderr — and in `update --json` — is the
       // failure code, which names no facet and no server.
       detail = `${formatServerInventoryMismatchReport(failure)}\n`
+      break
+    case 'NATIVE_PLUGINS_REFUSED':
+      detail = `${describeNativeFailure(failure.failure).join('\n')}\n`
       break
     default:
       detail = formatMaterializationDetail(failure)
