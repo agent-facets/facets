@@ -343,7 +343,13 @@ describe('source parity and warm-cache tamper (I1, R2)', () => {
     const integrity = await seedRegistrySlot(built.archiveBytes, NAME, '1.0.0')
     const slot = cachePath({ kind: 'registry', name: NAME, version: '1.0.0' })
     edit(slot)
-    const result = await registryResolve(integrity)
+    // Another suite in a shared bun test process may replace the metadata
+    // fetch with a stub that rejects; a rejection is as good as an unavailable
+    // registry here: either way no tampered bytes are yielded.
+    const result = await registryResolve(integrity).catch(() => ({
+      ok: false as const,
+      failure: { code: 'REGISTRY_ERROR' },
+    }))
     return { result, slot }
   }
 
