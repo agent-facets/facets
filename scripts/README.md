@@ -51,6 +51,10 @@ scripts/
 │   ├── node-only.mjs           # Run a script on Node with Bun provably unreachable
 │   └── deny-network.mjs        # Preload: make Node's network entry points throw
 │
+├── plugin-facets/              # Native plugin and packaged runtime acceptance
+│   ├── e2e.mjs                 # Installed Claude Code + Codex journey from packed facets
+│   └── realm-prototype.mjs     # Shinar Trail Status ZIP journey, separate from native plugins
+│
 ├── prepack.ts                  # Rewrite workspace:* deps, hoist publishConfig overrides, inject adapter SDK API metadata before npm publish
 ├── postpack.ts                 # Restore package.json after pack
 ├── postinstall.ts              # Quiet `bun install` postinstall (lefthook + adapter + facets)
@@ -216,3 +220,50 @@ io.console.log('hello')
 ```
 
 Tests mock individual methods via the domain: `spyOn(io.npm, 'publish')`, `spyOn(io.git, 'tagAt')`, etc.
+
+### Native plugin acceptance
+
+`plugin-facets/e2e.mjs` runs the installed product journey in scratch projects and
+host profiles. It requires the real `claude` and `codex` binaries (the run exits
+nonzero when either is missing), records both versions before and after, and
+fails if either changes.
+
+```sh
+bun scripts/plugin-facets/e2e.mjs \
+  --brigade /path/to/brigade-v0.56.2 \
+  --brigade-history /path/to/full-brigade-clone \
+  --studio /path/to/facet-studio
+```
+
+It covers:
+
+- Activation refused without `--accept-native-plugins`, with no project state written.
+- A Codex-only reproduction (distinct `FACET_DIR`, no Claude writes) from the same
+  `facets.lock`: Brigade is configured, Studio is reported pending, and the lock is
+  byte-identical.
+- Repair of a tampered nonexecutable launcher by a frozen install, a version update
+  behind approval, and offline removal that leaves both host locations clean and
+  unrelated project state intact.
+- Real Claude plugin listing and a read-only Studio MCP tool call (loopback model
+  provider, unique marker), MCP Apps resource metadata and text fallback, and the
+  packaged AG-UI, A2UI and AXI fixtures.
+- Codex plugin discovery and a bundled helper run through `codex app-server`.
+
+The evidence directory (printed first, with `EVIDENCE.md` and the retained command
+logs) is outside the repository. The loopback provider and scripted Brigade workers
+are deterministic fixtures: they do not show live provider behavior, an
+authenticated Codex run, or native GUI rendering.
+
+`plugin-facets/realm-prototype.mjs` is separate. It carries the pinned Trail Status
+Shinar ZIP (SHA-256 `8e8d55af...c6f`) as a facet, then runs Shinar at
+`f59b790010fa8896cac1b8ad2f09a6defe687758` to install the ZIP and dispatch
+`trailstatus.lookup` in a worker (`river-loop` returns `open`). Removing the facet
+leaves Shinar's own installed copy unchanged. It needs Java and Node via `mise`,
+Maven, and a warm offline Maven repository.
+
+```sh
+bun scripts/plugin-facets/realm-prototype.mjs \
+  --shinar-source /path/to/me-checkout \
+  --bundle /path/to/trail-status-wasm.zip \
+  --maven-repository ~/.m2/repository
+```
