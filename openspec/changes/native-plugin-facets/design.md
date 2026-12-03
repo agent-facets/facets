@@ -61,6 +61,20 @@ These are different kinds of evidence and are reported separately.
 
 The explicit prerequisite is step 2 before step 4: the CLI MUST NOT ship while the public reader cannot verify `0.3`. Other non-native packages remain usable alongside this capability throughout.
 
+## Release boundary and final-head review procedure
+
+- **Versions are separate facts.** Archive format `0.3` is a data format; `@agent-facets/protocol` `0.33.0` is the package that reads it. The adapter API token stays `0.3` and is independent of SDK/adapter package versions, which move only in the deferred second stage.
+- **Requirements.** Legacy clients keep working with non-native packages; they reject `0.3` archives. The registry must accept and serve `0.3` before the public CLI ships.
+- **Order.** Protocol `0.33.0` active now; deploy the compatible registry; then release the deferred SDK/adapters and CLI (`scripts/release/deferred/`), aligning the publish workflow CLI pin when the CLI is released.
+- **Ownership.** One feature PR per affected repository: this repository (Facets) and the separately planned facet-registry repository. The delivery lead owns the registry PR: pin published protocol `0.33.0`, prove real `0.3` publish, review, read and download plus legacy controls against that exact candidate (or record the proof as gated if not yet runnable), and deploy before the public CLI.
+- **Final-head procedure (run by the orchestrator after this lands; not performed by the worker).**
+  1. Record `git rev-parse HEAD`, the base ref and the `base...HEAD` range of the final head.
+  2. Run the independent Mode 4 acceptance inspector against that head; attach its verdict.
+  3. Run two separate Brigade red-team passes on that same head.
+  4. Validate each PR body against the head, base and range, and attach the checked body with the evidence.
+  5. Any new commit changes the head and invalidates all prior review; repeat from step 1.
+  No package is published, deployed, pushed or opened as a PR by the worker.
+
 ## Risks
 
 - A host changes its settings format: planning refuses an unrecognized entry instead of rewriting it.
