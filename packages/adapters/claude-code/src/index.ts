@@ -13,6 +13,7 @@ import {
 } from '@agent-facets/adapter'
 import { type } from 'arktype'
 import { claudeCodeMcpServers } from './mcp-servers.ts'
+import { claudeCodePlugins } from './plugins.ts'
 
 /** Claude Code per-asset metadata schema */
 const ClaudeCodeMetadataSchema = type({
@@ -111,6 +112,7 @@ export default defineAdapter({
 
   assets,
   mcpServers: claudeCodeMcpServers,
+  plugins: claudeCodePlugins,
 
   buildAssetMetadata(data) {
     const result = ClaudeCodeMetadataSchema(data)

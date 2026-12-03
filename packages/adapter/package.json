@@ -13,6 +13,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./api-version": "./src/api-version.ts",
+    "./plugin-registration": "./src/plugin-registration.ts",
     "./terminal": "./src/terminal.ts"
   },
   "scripts": {
@@ -43,6 +44,10 @@
       "./api-version": {
         "import": "./dist/api-version.mjs",
         "types": "./dist/api-version.d.mts"
+      },
+      "./plugin-registration": {
+        "import": "./dist/plugin-registration.mjs",
+        "types": "./dist/plugin-registration.d.mts"
       },
       "./terminal": {
         "import": "./dist/terminal.mjs",

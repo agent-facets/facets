@@ -20,6 +20,7 @@ import {
 import { type } from 'arktype'
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml'
 import { codexMcpServers } from './mcp-servers.ts'
+import { codexPlugins } from './plugins.ts'
 
 /**
  * Codex per-asset metadata schema.
@@ -130,6 +131,7 @@ export default defineAdapter({
 
   assets,
   mcpServers: codexMcpServers,
+  plugins: codexPlugins,
 
   buildAssetMetadata(data) {
     const result = CodexMetadataSchema(data)
