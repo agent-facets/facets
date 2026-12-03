@@ -3,13 +3,14 @@
 // E1: write grants are exactly the repo, its resolved Git common directory (a linked checkout's .git is a file),
 //     the scratch directory and the configured worktree root; the base is one explicit read-only root "/".
 // E4: the Codex auth file under HOME is denied ("none") even though the read-only base reaches it.
+// E5: the effective auth file under a custom CODEX_HOME (absolute, repo-relative, or a symlinked dir) is denied too.
 // E2: the only network grant is the exact socket, in limited proxy mode; with no socket there is no network entry.
 // E3: values are TOML-quoted so spaces and quotes in absolute paths survive as single argv entries.
 // I1: no sandbox flag, unrestricted mode, wildcard socket or home/temp-root grant is ever emitted.
 // I2: the scripted agent-driver route stays ahead of the Codex launch.
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -89,6 +90,24 @@ test('E4 denies the Codex auth file under HOME and grants no write under HOME', 
   const fs = profile(args)
   expect(fs).toContain(`"${join(base, '.codex', 'auth.json')}"="none"`)
   expect(fs).not.toContain(`"${base}"="write"`)
+})
+
+test('E5 denies auth under absolute, repo-relative and symlinked custom CODEX_HOME', async () => {
+  const real = join(base, 'custom-home')
+  mkdirSync(real)
+  const alias = join(base, 'custom-alias')
+  symlinkSync(real, alias)
+  const run = async (CODEX_HOME) =>
+    profile(await codexPermissionArgs(options({ env: { PATH: '', SSH_AUTH_SOCK: sock, HOME: base, CODEX_HOME } })))
+  const abs = await run(real)
+  expect(abs).toContain(`"${join(real, 'auth.json')}"="none"`)
+  expect(abs).toContain(`"${join(base, '.codex', 'auth.json')}"="none"`)
+  const rel = await run('codex-home')
+  expect(rel).toContain(`"${join(repo, 'codex-home', 'auth.json')}"="none"`)
+  const viaAlias = await run(alias)
+  expect(viaAlias).toContain(`"${join(alias, 'auth.json')}"="none"`)
+  expect(viaAlias).toContain(`"${join(real, 'auth.json')}"="none"`)
+  expect(viaAlias).not.toContain(`"${base}"="none"`)
 })
 
 test('E2 and E3 permit only the exact socket and keep a path with spaces intact', async () => {

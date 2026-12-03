@@ -68,8 +68,17 @@ export async function codexPermissionArgs({ repo, worktreeRoot, scratch, pluginR
     // Proxy mode with no allowed domains: only this exact Unix socket is reachable.
     network = `{enabled=true,mode="limited",unix_sockets={${JSON.stringify(sock)}="allow"}}`
   }
-  // The read-only base also reaches the Codex home, which holds the private auth store: deny it explicitly.
-  const hidden = env.HOME ? [`${JSON.stringify(join(env.HOME, '.codex', 'auth.json'))}="none"`] : []
+  // The read-only base also reaches the Codex home, which holds the private auth store: deny the default and the
+  // effective (CODEX_HOME, relative to the worker cwd = repo) auth files, plus their canonical aliases.
+  const authFiles = []
+  if (env.HOME) authFiles.push(join(env.HOME, '.codex', 'auth.json'))
+  if (env.CODEX_HOME) authFiles.push(join(resolve(repo, env.CODEX_HOME), 'auth.json'))
+  const hiddenPaths = new Set()
+  for (const file of authFiles) {
+    hiddenPaths.add(file)
+    hiddenPaths.add(await resolvePath(file).catch(() => file))
+  }
+  const hidden = [...hiddenPaths].map((path) => `${JSON.stringify(path)}="none"`)
   const entries = ['"/"="read"', ...hidden, ...[...write].map((path) => `${JSON.stringify(path)}="write"`)]
   const name = 'brigade_worker'
   return [
