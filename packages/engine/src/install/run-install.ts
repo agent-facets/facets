@@ -62,8 +62,11 @@ import {
 } from './native-plugin-receipt.ts'
 import type { NativeVariant } from './native-plugin-source.ts'
 import {
+  checkNativePackageInventory,
   type NativeFacetInput,
+  type NativePluginFailure,
   type NativePluginPlan,
+  nativeActionAfterPackages,
   nativeMarketplaceRelativeRoot,
   planNativePlugins,
   replanNativeRegistrations,
@@ -1047,13 +1050,29 @@ async function applyNativePlugins(
 ): Promise<{ ok: true } | { ok: false; failure: RunInstallFailure }> {
   const replanned = await replanNativeRegistrations(plan, adapters)
   if (!replanned.ok) return { ok: false, failure: { code: 'NATIVE_PLUGINS_REFUSED', failure: replanned.failure } }
-  const applied = transaction.apply(replanned.plan.action)
-  if (!applied.ok) {
-    return {
-      ok: false,
-      failure: { code: 'FILESYSTEM_TRANSACTION_FAILED', subject: { kind: 'native-plugins' }, batch: applied },
-    }
+  const refused = (failure: NativePluginFailure): { ok: false; failure: RunInstallFailure } => ({
+    ok: false,
+    failure: { code: 'NATIVE_PLUGINS_REFUSED', failure },
+  })
+  const failed = (batch: Extract<ReturnType<FileTransaction['apply']>, { ok: false }>) => ({
+    ok: false as const,
+    failure: { code: 'FILESYSTEM_TRANSACTION_FAILED' as const, subject: { kind: 'native-plugins' as const }, batch },
+  })
+  // The replan was asynchronous: re-observe every package directory just before the first native write.
+  const drifted = checkNativePackageInventory(replanned.plan, 'planned')
+  if (drifted !== null) return refused(drifted)
+  // Packages first, verified exact, and only then the registrations that expose them.
+  // A failure here is rolled back by the caller through the run's journal.
+  const { packages } = replanned.plan.parts
+  const [firstPackage, ...otherPackages] = packages
+  if (firstPackage) {
+    const staged = transaction.apply({ kind: 'mutate', mutations: [firstPackage, ...otherPackages] })
+    if (!staged.ok) return failed(staged)
   }
+  const written = checkNativePackageInventory(replanned.plan, 'written')
+  if (written !== null) return refused(written)
+  const exposed = transaction.apply(nativeActionAfterPackages(replanned.plan))
+  if (!exposed.ok) return failed(exposed)
   return { ok: true }
 }
 

@@ -31,6 +31,14 @@
  *     files equal the verified variants (bytes, modes, nothing extra) and the
  *     adapter finds its registration already exactly in place.
  * I1. Same inputs give the same plan; planning leaves the disk unchanged.
+ * R4. An unusable receipt is never rewritten or deleted except by explicit,
+ *     proven recovery, and then only against the exact regular-file bytes its
+ *     load observed; a symlink or uninspectable receipt has no safe snapshot.
+ * R5. The final reconciled claim set must satisfy the receipt's own ownership
+ *     invariant; a clash is a `conflict` naming both owners, never a throw.
+ * R6. Every desired selected package directory must hold exactly its declared
+ *     files and their directories ({@link checkNativePackageInventory}); sibling
+ *     versions, other packages and unavailable hosts are not scanned.
  * L1. {@link replanNativeRegistrations} re-asks each adapter against the
  *     current documents, so a document another planner (MCP) changed since is
  *     planned against its new state, not the stale one.
@@ -52,6 +60,7 @@ import { inspectAncestors, nodeFsSyscalls } from '../fs/index.ts'
 import {
   type ClaimRef,
   encodeNativeReceipt,
+  findClaimConflict,
   type NativeClaim,
   type NativeFileReceipt,
   type NativeReceipt,
@@ -141,6 +150,25 @@ export interface PlanParts {
   readonly obsolete: readonly FileMutation[]
   readonly receipt: FileMutation | undefined
   readonly requireRegistered: boolean
+  /** The checkout the package directories live in. */
+  readonly checkout: string
+  /** One observation per desired selected package directory, no-op leaves included. */
+  readonly inventories: readonly PackageInventory[]
+}
+
+export interface PackageInventory {
+  readonly adapter: string
+  readonly facet: string
+  /** Absolute package directory. */
+  readonly root: string
+  readonly files: readonly {
+    readonly rel: string
+    readonly path: string
+    /** The exact state seen at planning. */
+    readonly observed: FileState
+    readonly contents: Uint8Array
+    readonly mode: 0o644 | 0o755
+  }[]
 }
 
 export type PlanNativePluginsResult =
@@ -411,6 +439,14 @@ export async function planNativePlugins(options: PlanNativePluginsOptions): Prom
     })
   }
   const claims = [...reconciled.claims].sort((a, b) => byName(`${a.adapter}\0${a.facet}`, `${b.adapter}\0${b.facet}`))
+  const clash = findClaimConflict(claims)
+  if (clash !== null) {
+    return conflict(
+      `native names collide on ${clash.claim.adapter}: facet ${clash.claim.facet} (package ${clash.claim.package}) and facet ${clash.other.facet} (package ${clash.other.package})`,
+      clash.claim.facet,
+      clash.claim.adapter,
+    )
+  }
   for (const entry of pending) {
     if (!entry.retained) continue
     if (!claims.some((claim) => claim.adapter === entry.adapter && claim.facet === entry.facet)) {
@@ -458,7 +494,9 @@ export async function planNativePlugins(options: PlanNativePluginsOptions): Prom
 
   // 6. Package file writes: only absent, receipt-owned or exactly-recovered paths.
   const packages: FileMutation[] = []
+  const inventories: PackageInventory[] = []
   for (const entry of built) {
+    const observations: Mutable<PackageInventory['files'][number]>[] = []
     const owned = new Set(
       entry.reused || recovered.has(`${entry.claim.adapter}\0${entry.claim.facet}`)
         ? entry.claim.files.map((file) => file.path)
@@ -486,8 +524,24 @@ export async function planNativePlugins(options: PlanNativePluginsOptions): Prom
         contents: file.contents,
         mode: file.mode,
       }
+      observations.push({
+        rel: file.path,
+        path,
+        observed: inspected.state,
+        contents: file.contents,
+        mode: file.mode,
+      })
       if (!isNoOpMutation(mutation)) packages.push(mutation)
     }
+    const inventory: PackageInventory = {
+      adapter: entry.claim.adapter,
+      facet: entry.claim.facet,
+      root: join(checkout, ...NAMESPACE, entry.claim.adapter, ...entry.packagePath.split('/')),
+      files: observations,
+    }
+    const drift = checkInventory(inventory, checkout, 'planned')
+    if (drift !== null) return fail(drift)
+    inventories.push(inventory)
   }
 
   // 7. Obsolete deletions: exactly the receipt-owned bytes and modes.
@@ -509,7 +563,7 @@ export async function planNativePlugins(options: PlanNativePluginsOptions): Prom
   }
 
   // 8. Receipt record, in the same batch.
-  const receipt = receiptMutation(options, claims)
+  const receipt = receiptMutation(options, claims, recovering)
   if (!receipt.ok) return receipt
 
   const registrations: Registration[] = []
@@ -544,7 +598,14 @@ export async function planNativePlugins(options: PlanNativePluginsOptions): Prom
     })
   }
 
-  const parts: PlanParts = { packages, obsolete, receipt: receipt.mutation, requireRegistered: recovering }
+  const parts: PlanParts = {
+    packages,
+    obsolete,
+    receipt: receipt.mutation,
+    requireRegistered: recovering,
+    checkout,
+    inventories,
+  }
   const assembled = await assemble(parts, registrations, capable)
   if (!assembled.ok) return assembled
   return { ok: true, plan: { action: assembled.action, claims, pending, registrations, parts } }
@@ -624,16 +685,33 @@ async function assemble(
 function receiptMutation(
   options: PlanNativePluginsOptions,
   claims: readonly NativeClaim[],
+  recovering: boolean,
 ): { ok: true; mutation: FileMutation | undefined } | Failed {
-  const { checkout, receiptsDir, load } = options
+  const { checkout, receiptsDir, load, approval } = options
   const path = nativeReceiptPath(receiptsDir, checkout)
   let expected: FileState
   if (load.kind === 'unusable') {
-    // Adoption is only reachable through an approved recovery: the precondition
-    // is the exact unusable bytes that were inspected.
-    const state = inspectFileState(path)
-    if (!state.ok) return fail({ code: 'io-failed', detail: describeInspectFailure(state.failure) })
-    expected = state.state
+    // An unusable receipt grants no authority. With no native work it stays untouched.
+    if (claims.length === 0) return { ok: true, mutation: undefined }
+    if (!recovering && approval.recovery === undefined) {
+      return fail({
+        code: 'recovery-required',
+        detail: `receipt unusable: ${load.reason}; it is never overwritten without explicit recovery approval`,
+      })
+    }
+    // Explicit recovery adopts only the exact regular file the load observed; it is never re-read.
+    if (load.observed === undefined) {
+      return fail({
+        code: 'recovery-refused',
+        detail: 'native receipt has no safe original snapshot (symlink or uninspectable path)',
+      })
+    }
+    const current = inspectFileState(path)
+    if (!current.ok) return fail({ code: 'io-failed', detail: describeInspectFailure(current.failure) })
+    if (!sameState(current.state, load.observed)) {
+      return fail({ code: 'recovery-refused', detail: 'native receipt changed since it was loaded' })
+    }
+    expected = load.observed
   } else expected = load.observed
   if (claims.length === 0) {
     return {
@@ -643,14 +721,125 @@ function receiptMutation(
     }
   }
   const next: NativeReceipt = { version: 1, checkout, claims }
-  const mutation: FileMutation = {
-    kind: 'write',
-    path,
-    boundary: receiptsDir,
-    expected,
-    contents: new TextEncoder().encode(encodeNativeReceipt(next)),
+  let contents: Uint8Array
+  try {
+    contents = new TextEncoder().encode(encodeNativeReceipt(next))
+  } catch (error) {
+    return conflict(errorMessage(error))
   }
+  const mutation: FileMutation = { kind: 'write', path, boundary: receiptsDir, expected, contents }
   return { ok: true, mutation: isNoOpMutation(mutation) ? undefined : mutation }
+}
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] }
+
+function sameState(a: FileState, b: FileState): boolean {
+  if (a.kind === 'absent' || b.kind === 'absent') return a.kind === b.kind
+  return a.mode === b.mode && bytesEqual(a.contents, b.contents)
+}
+
+/**
+ * The first physical entry under a package directory that is not a declared
+ * file or one of its parent directories. Symlinks and special files are never
+ * followed and are always undeclared. `null` means the directory is exact (or
+ * absent); `undefined` means it could not be read.
+ */
+function firstUndeclared(inventory: PackageInventory): string | null | undefined {
+  const files = new Set(inventory.files.map((file) => file.rel))
+  const dirs = new Set<string>()
+  for (const rel of files) {
+    const parts = rel.split('/')
+    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'))
+  }
+  const visit = (dir: string, prefix: string): string | null | undefined => {
+    let names: string[]
+    try {
+      names = readdirSync(dir).sort()
+    } catch {
+      return undefined
+    }
+    for (const name of names) {
+      const rel = prefix ? `${prefix}/${name}` : name
+      let stat: ReturnType<typeof lstatSync>
+      try {
+        stat = lstatSync(join(dir, name))
+      } catch {
+        return undefined
+      }
+      if (stat.isDirectory()) {
+        if (!dirs.has(rel)) return `${rel}/`
+        const inner = visit(join(dir, name), rel)
+        if (inner !== null) return inner
+      } else if (!(stat.isFile() && files.has(rel))) return rel
+    }
+    return null
+  }
+  let root: ReturnType<typeof lstatSync>
+  try {
+    root = lstatSync(inventory.root)
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined
+  }
+  return root.isDirectory() ? visit(inventory.root, '') : '.'
+}
+
+/** Compare one package directory with its observation (`planned`) or its declared final state (`written`). */
+function checkInventory(
+  inventory: PackageInventory,
+  checkout: string,
+  stage: 'planned' | 'written',
+): NativePluginFailure | null {
+  const refuse = (detail: string): NativePluginFailure => ({
+    code: 'conflict',
+    detail,
+    facet: inventory.facet,
+    adapter: inventory.adapter,
+  })
+  const extra = firstUndeclared(inventory)
+  if (extra === undefined)
+    return { code: 'io-failed', detail: `cannot read native package directory ${inventory.root}` }
+  if (extra !== null) return refuse(`undeclared entry in native package directory: ${extra}`)
+  for (const file of inventory.files) {
+    const inspected = inspect(file.path, checkout)
+    if (!inspected.ok) return inspected.failure
+    const { state } = inspected
+    if (stage === 'planned') {
+      if (!sameState(state, file.observed)) return refuse(`native package file changed since planning: ${file.rel}`)
+    } else if (
+      state.kind !== 'regular-file' ||
+      state.mode !== file.mode ||
+      !bytesEqual(state.contents, file.contents)
+    ) {
+      return refuse(`native package file differs from the verified bytes or mode: ${file.rel}`)
+    }
+  }
+  return null
+}
+
+/**
+ * Re-verify every desired package directory. `planned` (before any native write,
+ * including after the registration replan) requires each declared file to be
+ * exactly as observed and nothing undeclared to exist; `written` (after the
+ * package writes, before any registration is exposed) requires the exact
+ * declared bytes and modes.
+ */
+export function checkNativePackageInventory(
+  plan: NativePluginPlan,
+  stage: 'planned' | 'written',
+): NativePluginFailure | null {
+  for (const inventory of plan.parts.inventories) {
+    const failure = checkInventory(inventory, plan.parts.checkout, stage)
+    if (failure !== null) return failure
+  }
+  return null
+}
+
+/** The plan's mutations after the package writes: registrations, obsolete deletions, receipt. */
+export function nativeActionAfterPackages(plan: NativePluginPlan): FileMutationAction {
+  const rest =
+    plan.action.kind === 'mutate' ? plan.action.mutations.filter((m) => !plan.parts.packages.includes(m)) : []
+  const [head, ...tail] = rest
+  return head ? { kind: 'mutate', mutations: [head, ...tail] } : { kind: 'unchanged' }
 }
 
 /**

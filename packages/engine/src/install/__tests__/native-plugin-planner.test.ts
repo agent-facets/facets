@@ -13,11 +13,13 @@
  * L1 replanning re-reads documents changed since the first plan.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { ADAPTER_API_VERSION, type Adapter, type NativeManifestFile } from '@agent-facets/adapter'
 import { type FileMutation, type FileMutationAction, inspectFileState } from '@agent-facets/common'
 import { makeTempRoot, removeTempRoot } from '../../fs/__tests__/helpers.ts'
+import { nodeFsSyscalls } from '../../fs/syscalls.ts'
+import { FileTransaction } from '../../fs/transaction.ts'
 import {
   encodeNativeReceipt,
   loadNativeReceipt,
@@ -26,6 +28,7 @@ import {
 } from '../native-plugin-receipt.ts'
 import type { NativeVariant } from '../native-plugin-source.ts'
 import {
+  checkNativePackageInventory,
   type NativeFacetInput,
   type NativePluginPlan,
   type PlanNativePluginsOptions,
@@ -461,5 +464,205 @@ describe('replan at apply', () => {
     const first = await plan({ adapters: [codex()], desired: [facet('dep', '1.0.0', { codex: 'p' })] })
     const replanned = await replanNativeRegistrations(first, [])
     expect(replanned.ok).toBe(false)
+  })
+})
+
+describe('receipt precondition', () => {
+  const receiptFile = () => nativeReceiptPath(receipts, checkout)
+  const scope = { adapters: ['codex'], facets: ['dep'] }
+  async function lost(bytes = '{broken') {
+    const desired = [facet('dep', '1.0.0', { codex: 'dep-codex' })]
+    run((await plan({ adapters: [codex()], desired })).action)
+    writeFileSync(receiptFile(), bytes)
+    chmodSync(receiptFile(), 0o640)
+    return desired
+  }
+
+  test('R4: a loose-only plan leaves a malformed or future-version receipt untouched', async () => {
+    for (const bytes of ['{broken', JSON.stringify({ version: 2, checkout, claims: [] })]) {
+      rmSync(receiptFile(), { force: true })
+      rmSync(join(checkout, '.facets'), { recursive: true, force: true })
+      writeFileSync(receiptFile(), bytes)
+      chmodSync(receiptFile(), 0o640)
+      const result = await plan({ adapters: [codex()], desired: [] })
+      expect(result.action).toEqual({ kind: 'unchanged' })
+      expect(readFileSync(receiptFile(), 'utf8')).toBe(bytes)
+      expect(statSync(receiptFile()).mode & 0o777).toBe(0o640)
+    }
+  })
+
+  test('R4: new activation over an unusable receipt is refused without explicit recovery', async () => {
+    writeFileSync(receiptFile(), '{broken')
+    const result = await planNativePlugins(
+      options({ adapters: [codex()], desired: [facet('dep', '1.0.0', { codex: 'p' })] }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('recovery-required')
+    expect(readFileSync(receiptFile(), 'utf8')).toBe('{broken')
+  })
+
+  test('R4: explicit recovery with an empty namespace writes against the exact unusable bytes', async () => {
+    writeFileSync(receiptFile(), '{broken')
+    const result = await plan({
+      adapters: [codex()],
+      desired: [facet('dep', '1.0.0', { codex: 'p' })],
+      approval: { activation: true, recovery: { adapters: [], facets: [] } },
+    })
+    const mutation = result.action.kind === 'mutate' ? result.action.mutations.at(-1) : null
+    expect(mutation?.kind === 'write' && mutation.expected.kind).toBe('regular-file')
+  })
+
+  test('E5: a receipt replaced between load and plan is refused and the fresh entry kept', async () => {
+    const desired = await lost()
+    const load = loadNativeReceipt(receiptFile(), checkout)
+    writeFileSync(receiptFile(), '{"fresh":true}')
+    const result = await planNativePlugins(
+      options({ adapters: [codex()], desired, load, approval: { activation: false, recovery: scope } }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('recovery-refused')
+    expect(readFileSync(receiptFile(), 'utf8')).toBe('{"fresh":true}')
+  })
+
+  test('E5: a receipt replaced between plan and apply aborts the batch and is never overwritten', async () => {
+    const desired = await lost()
+    const planned = await plan({ adapters: [codex()], desired, approval: { activation: false, recovery: scope } })
+    writeFileSync(receiptFile(), '{"fresh":true}')
+    const applied = new FileTransaction(nodeFsSyscalls).apply(planned.action)
+    expect(applied.ok).toBe(false)
+    expect(readFileSync(receiptFile(), 'utf8')).toBe('{"fresh":true}')
+  })
+
+  test('E5: a symlinked receipt has no safe snapshot, so recovery is refused', async () => {
+    const desired = await lost()
+    const target = join(root, 'elsewhere.json')
+    writeFileSync(target, '{broken')
+    rmSync(receiptFile())
+    symlinkSync(target, receiptFile())
+    const result = await planNativePlugins(
+      options({ adapters: [codex()], desired, approval: { activation: false, recovery: scope } }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('recovery-refused')
+  })
+})
+
+describe('final claim set', () => {
+  test('R5: a facet name equal to another facet package name is a structured conflict naming both', async () => {
+    const result = await planNativePlugins(
+      options({
+        adapters: [codex()],
+        desired: [facet('alpha', '1.0.0', { codex: 'beta' }), facet('beta', '1.0.0', { codex: 'gamma' })],
+      }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    if (result.failure.code !== 'conflict') throw new Error(result.failure.code)
+    expect(result.failure.detail).toContain('alpha')
+    expect(result.failure.detail).toContain('beta')
+    expect(snapshot(root)).toBe('')
+  })
+
+  test('R5: the same token on different adapters and a facet equal to its own package stay valid', async () => {
+    const result = await plan({
+      adapters: [codex(), claude()],
+      desired: [facet('one', '1.0.0', { codex: 'shared' }), facet('two', '1.0.0', { 'claude-code': 'shared' })],
+    })
+    expect(result.claims).toHaveLength(2)
+    const same = await plan({ adapters: [codex()], desired: [facet('same', '1.0.0', { codex: 'same' })] })
+    expect(same.claims).toHaveLength(1)
+  })
+})
+
+describe('package inventory', () => {
+  async function pending() {
+    const base = facet('dep', '1.0.0', { codex: 'dep-codex' })
+    run((await plan({ adapters: [codex()], desired: [base] })).action)
+    const added = facet('more', '1.0.0', { codex: 'more-codex' })
+    const probe = await plan({ adapters: [codex()], desired: [base, added] })
+    const leaf =
+      probe.action.kind === 'mutate' ? probe.action.mutations.find((m) => m.path.endsWith('plugin.json')) : null
+    if (!leaf?.path.includes('more-codex')) throw new Error('no leaf')
+    return { desired: [base, added], dir: dirname(leaf.path) }
+  }
+  const plant = (dir: string, rel = 'skills/undeclared/SKILL.md') => {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true })
+    writeFileSync(join(dir, rel), '# undeclared\n')
+  }
+
+  test('R6: an undeclared nested file in a new package directory refuses planning and survives', async () => {
+    const { desired, dir } = await pending()
+    plant(dir)
+    const result = await planNativePlugins(options({ adapters: [codex()], desired }))
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('conflict')
+    expect(readFileSync(join(dir, 'skills/undeclared/SKILL.md'), 'utf8')).toBe('# undeclared\n')
+  })
+
+  test('R6: an undeclared directory shape or symlink is refused', async () => {
+    const { desired, dir } = await pending()
+    mkdirSync(join(dir, 'empty'), { recursive: true })
+    const shape = await planNativePlugins(options({ adapters: [codex()], desired }))
+    expect(shape.ok).toBe(false)
+    rmSync(join(dir, 'empty'), { recursive: true })
+    symlinkSync(join(root, 'nowhere'), join(dir, 'link'))
+    const link = await planNativePlugins(options({ adapters: [codex()], desired }))
+    expect(link.ok).toBe(false)
+  })
+
+  test('R6: sibling versions, other packages and their stranger files are preserved and ignored', async () => {
+    const { desired, dir } = await pending()
+    plant(dirname(dir), 'old-version/leftover.txt')
+    writeFileSync(join(dirname(dirname(dir)), 'stranger.txt'), 'mine')
+    const result = await planNativePlugins(options({ adapters: [codex()], desired }))
+    expect(result.ok).toBe(true)
+  })
+
+  test('L2: a file inserted during the registration replan is caught before any native write', async () => {
+    const base = facet('dep', '1.0.0', { codex: 'dep-codex' })
+    let dir = ''
+    let calls = 0
+    const adapter = host('codex', {
+      onPlan: () => {
+        calls++
+        if (calls === 2 && dir) plant(dir)
+      },
+    })
+    run((await plan({ adapters: [adapter], desired: [base] })).action)
+    const added = facet('more', '1.0.0', { codex: 'more-codex' })
+    const first = await plan({ adapters: [adapter], desired: [base, added] })
+    const leaf =
+      first.action.kind === 'mutate' ? first.action.mutations.find((m) => m.path.includes('more-codex')) : null
+    dir = dirname(leaf?.path as string)
+    calls = 1
+    expect(checkNativePackageInventory(first, 'planned')).toBeNull()
+    const replanned = await replanNativeRegistrations(first, [adapter])
+    if (!replanned.ok) throw new Error('replan failed')
+    const refused = checkNativePackageInventory(replanned.plan, 'planned')
+    expect(refused?.code).toBe('conflict')
+    expect(readFileSync(join(dir, 'skills/undeclared/SKILL.md'), 'utf8')).toBe('# undeclared\n')
+  })
+
+  test('L3: a no-op leaf is still compared against its observation', async () => {
+    const desired = [facet('dep', '1.0.0', { codex: 'dep-codex' })]
+    const first = await plan({ adapters: [codex()], desired })
+    run(first.action)
+    const again = await plan({ adapters: [codex()], desired })
+    expect(again.action).toEqual({ kind: 'unchanged' })
+    expect(checkNativePackageInventory(again, 'planned')).toBeNull()
+    expect(checkNativePackageInventory(again, 'written')).toBeNull()
+    const leaf =
+      first.action.kind === 'mutate' ? first.action.mutations.find((m) => m.path.endsWith('plugin.json')) : null
+    writeFileSync(leaf?.path as string, 'drifted')
+    expect(checkNativePackageInventory(again, 'planned')?.code).toBe('conflict')
+  })
+
+  test('L3: the written stage demands exact content and mode', async () => {
+    const first = await plan({ adapters: [codex()], desired: [facet('dep', '1.0.0', { codex: 'p' })] })
+    expect(checkNativePackageInventory(first, 'written')?.code).toBe('conflict')
+    run(first.action)
+    expect(checkNativePackageInventory(first, 'written')).toBeNull()
+    const script = first.action.kind === 'mutate' ? first.action.mutations.find((m) => m.path.endsWith('run.sh')) : null
+    chmodSync(script?.path as string, 0o644)
+    expect(checkNativePackageInventory(first, 'written')?.code).toBe('conflict')
   })
 })

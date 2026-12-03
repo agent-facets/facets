@@ -100,15 +100,60 @@ export function nativeReceiptPath(receiptsDir: string, checkout: string): string
   return join(receiptsDir, `native-${basename(checkout)}-${hash}.json`)
 }
 
-/** `observed` is the exact receipt-file state this load validated; it is the write precondition. */
+/**
+ * `observed` is the exact receipt-file state this load validated; it is the
+ * write precondition. An `unusable` load carries `observed` only when the first
+ * inspection saw an exact regular file whose bytes failed to parse; a symlink or
+ * uninspectable path has no safe original snapshot and carries none. Nothing
+ * re-reads a receipt to accept changed ownership.
+ */
 export type NativeReceiptLoad =
   | { readonly kind: 'loaded'; readonly receipt: NativeReceipt; readonly observed: FileState }
   | { readonly kind: 'missing'; readonly observed: FileState }
-  | { readonly kind: 'unusable'; readonly reason: string }
+  | { readonly kind: 'unusable'; readonly reason: string; readonly observed?: FileState }
 
 type ParsedReceipt =
   | { readonly kind: 'loaded'; readonly receipt: NativeReceipt }
   | { readonly kind: 'unusable'; readonly reason: string }
+
+export interface ClaimConflict {
+  readonly reason: string
+  /** The claim that clashes, and the earlier claim it clashes with (the same claim for none). */
+  readonly claim: NativeClaim
+  readonly other: NativeClaim
+}
+
+/**
+ * The ownership invariant shared by parse and the planner: adapter+facet and
+ * adapter+package are each unique, and a facet name never equals a different
+ * claim's package name on the same adapter. Null when the set holds.
+ */
+export function findClaimConflict(claims: readonly NativeClaim[]): ClaimConflict | null {
+  const facets = new Map<string, NativeClaim>()
+  const packages = new Map<string, NativeClaim>()
+  for (const claim of claims) {
+    const f = `${claim.adapter}\0${claim.facet}`
+    const p = `${claim.adapter}\0${claim.package}`
+    const sameFacet = facets.get(f)
+    if (sameFacet) {
+      return { reason: `duplicate facet claim: ${claim.adapter}/${claim.facet}`, claim, other: sameFacet }
+    }
+    const samePackage = packages.get(p)
+    if (samePackage) {
+      return { reason: `duplicate package claim: ${claim.adapter}/${claim.package}`, claim, other: samePackage }
+    }
+    facets.set(f, claim)
+    packages.set(p, claim)
+  }
+  // A facet name equal to another claim's package name makes a name ambiguous.
+  for (const claim of claims) {
+    const other = packages.get(`${claim.adapter}\0${claim.facet}`)
+    if (claim.facet !== claim.package && other !== undefined) {
+      return { reason: `ambiguous ownership: ${claim.adapter}/${claim.facet}`, claim, other }
+    }
+  }
+  return null
+}
 
 /** Parse and validate receipt text for `checkout`. Never throws. */
 export function parseNativeReceipt(text: string, checkout: string): ParsedReceipt {
@@ -123,8 +168,6 @@ export function parseNativeReceipt(text: string, checkout: string): ParsedReceip
   if (parsed.checkout !== checkout) {
     return { kind: 'unusable', reason: 'receipt belongs to a different checkout' }
   }
-  const facets = new Set<string>()
-  const packages = new Set<string>()
   for (const claim of parsed.claims) {
     const paths = new Set<string>()
     for (const file of claim.files) {
@@ -135,20 +178,9 @@ export function parseNativeReceipt(text: string, checkout: string): ParsedReceip
     if (claim.releaseDigest !== nativeReleaseDigest(claim.files)) {
       return { kind: 'unusable', reason: `release digest does not match files for ${claim.adapter}/${claim.facet}` }
     }
-    const f = `${claim.adapter}\0${claim.facet}`
-    const p = `${claim.adapter}\0${claim.package}`
-    if (facets.has(f)) return { kind: 'unusable', reason: `duplicate facet claim: ${claim.adapter}/${claim.facet}` }
-    if (packages.has(p))
-      return { kind: 'unusable', reason: `duplicate package claim: ${claim.adapter}/${claim.package}` }
-    facets.add(f)
-    packages.add(p)
   }
-  // A facet name equal to another claim's package name makes a name ambiguous.
-  for (const claim of parsed.claims) {
-    if (claim.facet !== claim.package && packages.has(`${claim.adapter}\0${claim.facet}`)) {
-      return { kind: 'unusable', reason: `ambiguous ownership: ${claim.adapter}/${claim.facet}` }
-    }
-  }
+  const clash = findClaimConflict(parsed.claims)
+  if (clash !== null) return { kind: 'unusable', reason: clash.reason }
   return { kind: 'loaded', receipt: parsed as NativeReceipt }
 }
 
@@ -158,7 +190,7 @@ export function loadNativeReceipt(path: string, checkout: string, sys?: FileRead
   if (!state.ok) return { kind: 'unusable', reason: 'receipt could not be inspected' }
   if (state.state.kind === 'absent') return { kind: 'missing', observed: state.state }
   const parsed = parseNativeReceipt(new TextDecoder().decode(state.state.contents), checkout)
-  return parsed.kind === 'loaded' ? { ...parsed, observed: state.state } : parsed
+  return { ...parsed, observed: state.state }
 }
 
 /** Validate a receipt before it is persisted; throws on a malformed one. */

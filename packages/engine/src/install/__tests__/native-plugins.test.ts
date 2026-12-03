@@ -326,3 +326,125 @@ describe('shared host document', () => {
     expect(next.match(/\[plugins\./g)).toHaveLength(1)
   })
 })
+
+describe('ownership through apply', () => {
+  const capability = codex.plugins as NonNullable<typeof codex.plugins>
+  const receiptFile = () => nativeReceiptPath(dirname(receiptPath(projectRoot)), canonicalProjectPath(projectRoot))
+  const plugin = (name: string) => {
+    const root = join(projectRoot, 'vendor', name)
+    write(
+      join(root, 'facet.json'),
+      JSON.stringify({
+        name,
+        version: '1.0.0',
+        plugins: { codex: { files: ['plugin.json', 'skills/verified/SKILL.md'] } },
+      }),
+    )
+    write(join(root, 'plugins/codex/plugin.json'), JSON.stringify({ name, version: '1.0.0' }))
+    write(join(root, 'plugins/codex/skills/verified/SKILL.md'), '# Verified\n')
+  }
+  const codexOnly = (planRegistration: typeof capability.planRegistration) =>
+    ({ ...codex, plugins: { ...capability, planRegistration } }) as typeof codex
+
+  test('R4: a loose-only install leaves an old unusable receipt byte- and mode-exact', async () => {
+    write(
+      join(projectRoot, 'vendor/example/facet.json'),
+      JSON.stringify({ name: 'example', version: '1.0.0', skills: { s: { description: 'd' } } }),
+    )
+    write(join(projectRoot, 'vendor/example/skills/s/SKILL.md'), '# s\n')
+    for (const bytes of ['{broken', '{"version":2,"checkout":"x","claims":[]}']) {
+      write(receiptFile(), bytes)
+      chmodSync(receiptFile(), 0o640)
+      const result = await install({ kind: 'reproduce', frozen: false }, [codex])
+      expect(result.ok).toBe(true)
+      expect(readFileSync(receiptFile(), 'utf8')).toBe(bytes)
+      expect(statSync(receiptFile()).mode & 0o777).toBe(0o640)
+    }
+  })
+
+  test('E5: recovery over an unusable receipt replaced after load never overwrites the fresh entry', async () => {
+    expect((await install(reproduce(), [codex])).ok).toBe(true)
+    const original = readFileSync(receiptFile(), 'utf8')
+    write(receiptFile(), '{broken')
+    const fresh = JSON.stringify({ ...JSON.parse(original), newerReceiptMarker: true })
+    let swapped = false
+    const adapter = {
+      ...codex,
+      plugins: {
+        ...capability,
+        readManifest(files: Parameters<typeof capability.readManifest>[0]) {
+          if (!swapped) write(receiptFile(), fresh)
+          swapped = true
+          return capability.readManifest(files)
+        },
+      },
+    } as typeof codex
+    const result = await install(
+      { kind: 'reproduce', frozen: false, nativeApproval: { recovery: { adapters: ['codex'], facets: ['example'] } } },
+      [adapter],
+    )
+    expect(swapped).toBe(true)
+    expect(result.ok).toBe(false)
+    expect(readFileSync(receiptFile(), 'utf8')).toBe(fresh)
+  })
+
+  for (const timing of ['before planning', 'after the registration replan'] as const) {
+    test(`R6: an undeclared nested file ${timing} is refused and preserved; the prior install is untouched`, async () => {
+      expect((await install(reproduce(), [codex])).ok).toBe(true)
+      plugin('newer')
+      declare('example', 'newer')
+      const config = codexConfig()
+      const receiptBefore = readFileSync(receiptFile(), 'utf8')
+      const lockBefore = lockText()
+      let sibling = ''
+      let calls = 0
+      const adapter = codexOnly(async (request) => {
+        const result = await capability.planRegistration(request)
+        const target = request.desiredPlugins.find((candidate) => candidate.name === 'newer')
+        if (target) {
+          sibling = join(request.marketplaceRoot, target.path, 'skills/undeclared/SKILL.md')
+          if (++calls === 2 && timing === 'after the registration replan') write(sibling, '# Undeclared\n')
+        }
+        return result
+      })
+      if (timing === 'before planning') {
+        // Learn the content-addressed directory from a plan that registration refuses.
+        const probe = codexOnly(async (request) => {
+          await adapter.plugins?.planRegistration(request)
+          return { ok: false, failure: { code: 'unsupported-object', path: request.marketplaceRoot, detail: 'probe' } }
+        })
+        await install(reproduce(), [probe])
+        write(sibling, '# Undeclared\n')
+      }
+      const result = await install(reproduce(), [adapter])
+      expect(result).toMatchObject({ ok: false, failure: { code: 'NATIVE_PLUGINS_REFUSED' } })
+      expect(readFileSync(sibling, 'utf8')).toBe('# Undeclared\n')
+      expect(existsSync(join(dirname(dirname(sibling)), 'plugin.json'))).toBe(false)
+      expect(codexConfig()).toBe(config)
+      expect(readFileSync(receiptFile(), 'utf8')).toBe(receiptBefore)
+      expect(lockText()).toBe(lockBefore)
+    })
+  }
+
+  test('R5: two individually valid facets with a cross-name collision refuse as NATIVE_PLUGINS_REFUSED and write nothing', async () => {
+    rmSync(join(projectRoot, 'vendor/example'), { recursive: true })
+    const named = (facetName: string, pkg: string) => {
+      const root = join(projectRoot, 'vendor', facetName)
+      write(
+        join(root, 'facet.json'),
+        JSON.stringify({ name: facetName, version: '1.0.0', plugins: { codex: { files: ['plugin.json'] } } }),
+      )
+      write(join(root, 'plugins/codex/plugin.json'), JSON.stringify({ name: pkg, version: '1.0.0' }))
+    }
+    named('alpha', 'beta')
+    named('beta', 'gamma')
+    declare('alpha', 'beta')
+    const before = everything()
+    const result = await install(reproduce(), [codex])
+    expect(result).toMatchObject({
+      ok: false,
+      failure: { code: 'NATIVE_PLUGINS_REFUSED', failure: { code: 'conflict' } },
+    })
+    expect(everything()).toBe(before)
+  })
+})
