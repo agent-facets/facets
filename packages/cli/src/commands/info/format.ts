@@ -1,5 +1,5 @@
 import type { FacetView, InspectAssetType } from '@agent-facets/engine'
-import { declaredFiles, selectorFor } from '@agent-facets/engine'
+import { declaredFiles, declaredNativePlugins, selectorFor } from '@agent-facets/engine'
 import type { MaterializationDisposition } from '@agent-facets/protocol'
 import { safeText, shellQuote } from '../../util/terminal-safe.ts'
 import { identitySegments, type VerifiedOwner } from './identity.ts'
@@ -212,11 +212,21 @@ function assetRows(input: FormatInfoInput): Array<{ title: string; rows: Row[] }
     }
   })
 
+  const nativePlugins: Row[] = declaredNativePlugins(manifest).map(({ adapter, files }) => {
+    const executableCount = files.filter((file) => file.executable).length
+    return {
+      name: adapter,
+      description: `${files.length} file${files.length === 1 ? '' : 's'} · ${executableCount} executable${executableCount === 1 ? '' : 's'}`,
+      details: [],
+    }
+  })
+
   return [
     { title: 'Skills', rows: textAssets('skill', manifest.skills) },
     { title: 'Commands', rows: textAssets('command', manifest.commands) },
     { title: 'Agents', rows: textAssets('agent', manifest.agents) },
     { title: 'MCP servers', rows: servers },
+    { title: 'Native plugin targets', rows: nativePlugins },
   ]
 }
 

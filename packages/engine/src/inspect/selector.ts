@@ -8,6 +8,13 @@ export type DeclaredFile =
   | { kind: 'primary'; path: string; type: InspectAssetType; name: string }
   | { kind: 'companion'; path: string; skill: string }
   | { kind: 'supplementary'; path: string }
+  | NativePluginFile
+
+interface NativePluginFile {
+  kind: 'plugin'
+  path: string
+  executable: boolean
+}
 
 export type SelectorResolution =
   | { kind: 'file'; file: DeclaredFile }
@@ -21,8 +28,8 @@ const FOLDER_PREFIXED = /^(skills|commands|agents)\/([^/]+)$/
 /**
  * The manifest and every file it declares, in display order: `facet.json`,
  * each skill followed by its companions, then commands, agents, and
- * top-level files. The manifest is listed so what `facet info` summarizes
- * can always be checked against the raw document.
+ * top-level files, and native plugin files. Include the manifest itself so
+ * readers can check the summary against the raw document.
  */
 export function declaredFiles(manifest: FacetManifest): DeclaredFile[] {
   const files: DeclaredFile[] = [{ kind: 'manifest', path: 'facet.json' }]
@@ -41,7 +48,25 @@ export function declaredFiles(manifest: FacetManifest): DeclaredFile[] {
   for (const path of manifest.files ?? []) {
     files.push({ kind: 'supplementary', path })
   }
+  for (const target of declaredNativePlugins(manifest)) {
+    files.push(...target.files)
+  }
   return files
+}
+
+/** The native targets declared in the manifest, available without reading or executing their files. */
+export function declaredNativePlugins(manifest: FacetManifest) {
+  return Object.entries(manifest.plugins ?? {}).map(([adapter, target]) => {
+    const executables = new Set(target.executables ?? [])
+    const files = target.files.map(
+      (path): NativePluginFile => ({
+        kind: 'plugin',
+        path: `plugins/${adapter}/${path}`,
+        executable: executables.has(path),
+      }),
+    )
+    return { adapter, files }
+  })
 }
 
 /**

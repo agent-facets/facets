@@ -165,7 +165,7 @@ export {
 export type { FacetFileRead, FacetView, LoadFacetViewFailure, LoadFacetViewResult } from './inspect/facet-view.ts'
 export { loadFacetView } from './inspect/facet-view.ts'
 export type { InspectAssetType } from './inspect/selector.ts'
-export { declaredFiles, resolveSelector, selectorFor } from './inspect/selector.ts'
+export { declaredFiles, declaredNativePlugins, resolveSelector, selectorFor } from './inspect/selector.ts'
 export type {
   AssetTakeoverDecision,
   AssetTakeoverRequest,
