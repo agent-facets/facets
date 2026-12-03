@@ -193,23 +193,48 @@ export interface NativeManifestInfo {
 }
 
 /**
- * Request to plan registering native packages with the host.
+ * One native plugin the host should know about: its native name and the
+ * package-root-relative path (forward slashes, no `..`, not absolute) where
+ * its content lives under the marketplace root. Paths are content-addressed by
+ * the engine, so a changed plugin arrives as the same name at a new path.
+ */
+export interface NativePluginTarget {
+  readonly name: string
+  readonly path: string
+}
+
+/**
+ * Request to plan registering native plugins with the host.
  *
- * `projectRoot` is the only definition of "this project". `packageNames` are
- * the planned native package names; the adapter decides how the host names,
- * lists, and filters them. Marketplace text and filtering policy are
- * host-specific and not defined by this contract.
+ * `projectRoot` is the only definition of "this project". `desiredPlugins` is
+ * the complete set that should be registered afterwards; `previousPlugins` is
+ * the set the engine's verified state says it registered before, taken from a
+ * local receipt or verified recovery — never from the catalog or lock alone.
+ * A previous name absent from `desiredPlugins` is a removal and is reconciled
+ * even when `desiredPlugins` is empty. A key present in neither list is foreign
+ * and gives the adapter no authority: it is never removed or rewritten.
+ *
+ * `marketplaceName` and `marketplaceRoot` are project-generated.
+ * `previousMarketplaceRoot` is a comparison value only, supplied during a
+ * validated relocation; it is never a target of a mutation.
+ *
+ * Planning does no writes; the returned action is exact and project-bounded.
  */
 export interface PlanNativeRegistrationRequest {
   readonly projectRoot: string
   readonly scope: Scope
-  readonly packageNames: readonly string[]
+  readonly desiredPlugins: readonly NativePluginTarget[]
+  readonly previousPlugins: readonly NativePluginTarget[]
+  readonly marketplaceName: string
+  readonly marketplaceRoot: string
+  readonly previousMarketplaceRoot?: string
 }
 
 /** Structured failure for native planning. Planning never touches disk beyond reads or starts the host. */
 export type NativePlanFailure =
   | { readonly code: 'unsupported-scope'; readonly scope: Scope }
   | { readonly code: 'unknown-package'; readonly name: string }
+  | { readonly code: 'invalid-plugin-path'; readonly name: string; readonly path: string }
   | { readonly code: 'io-failed'; readonly path: string; readonly message: string }
   | { readonly code: 'unsupported-object'; readonly path: string; readonly detail: string }
   | { readonly code: 'outside-project'; readonly path: string }

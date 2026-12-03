@@ -80,6 +80,7 @@ export type {
   NativeManifestFile,
   NativeManifestInfo,
   NativePlanFailure,
+  NativePluginTarget,
   PlanAssetInstallRequest,
   PlanAssetInstallResult,
   PlanAssetRemovalRequest,

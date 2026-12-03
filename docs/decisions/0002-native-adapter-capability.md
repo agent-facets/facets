@@ -9,7 +9,9 @@ Hosts differ in whether they have a native package or plugin format. The adapter
 ## Decision
 
 - `Adapter.plugins` is optional. Absent means loose-only.
-- When present it provides `readManifest(files)`, which returns validated identity and version, and `planRegistration(request)`, which receives the planned package names and returns an exact `FileMutationAction` whose mutations all lie inside `projectRoot`, or a structured `NativePlanFailure`.
+- When present it provides `readManifest(files)`, which returns validated identity and version, and `planRegistration(request)`, which receives explicit `desiredPlugins` and `previousPlugins` (each a native name plus a package-root-relative path), `projectRoot`, `scope`, the project-generated `marketplaceName` and `marketplaceRoot`, and an optional `previousMarketplaceRoot`, and returns an exact `FileMutationAction` whose mutations all lie inside `projectRoot`, or a structured `NativePlanFailure`.
+- Previous state comes from the engine's local receipt or verified recovery, never the catalog or lock alone. A previous name absent from desired is a removal, reconciled even when desired is empty. A key in neither list is foreign and gives no authority.
+- `previousMarketplaceRoot` is a comparison value during validated relocation only; it is never a mutation target.
 - Planning may read but never writes, never spawns the host, and never touches anything outside the project.
 
 ## Compatibility
