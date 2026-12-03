@@ -127,10 +127,10 @@ export function fileStatesEqual(a: FileState, b: FileState): boolean {
  * Whether a mutation would change nothing.
  *
  * Only a `write` can be a no-op — a `delete` cannot, by construction. A write
- * that declares a mode is a no-op only when bytes and mode both already match. A no-op
- * must never reach the filesystem: rewriting identical bytes changes the
- * modification time and wakes every tool watching that file, and journaling it
- * would claim a transition this run never made.
+ * that declares a mode is a no-op only when bytes and mode both already match.
+ * A no-op must never reach the filesystem: rewriting identical bytes changes
+ * the modification time and wakes every tool watching that file, and
+ * journaling it would claim a transition this run never made.
  */
 export function isNoOpMutation(mutation: FileMutation): boolean {
   if (mutation.kind === 'delete') return false
