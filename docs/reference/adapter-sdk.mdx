@@ -135,6 +135,27 @@ Preserve a leading byte-order mark if your parser cannot accept one: strip it be
 
 To display a declaration value yourself, import `terminalLiteral`, `terminalCommandLine`, or `terminalEnvironmentAssignment` from `@agent-facets/adapter/terminal`. This is the rendering the CLI's consent screens use: printable ASCII, complete, and reversible.
 
+## Native plugins
+
+<ResponseField name="plugins" type="NativeCapability">
+  Optional. Absent means the adapter is loose-only, which is not an error: first-party OpenCode is. Adding or omitting it changes neither the SDK root export nor the API version `0.3`.
+</ResponseField>
+
+A capability has two read-only methods.
+
+- `readManifest(files)` validates the host's manifest files and returns `{ identity, version }`. A non-empty version is required.
+- `planRegistration(request)` returns one exact `FileMutationAction`, or a structured failure. Every mutation targets a path inside `request.projectRoot`. The request carries `desiredPlugins` (the complete set afterwards), `previousPlugins` (ownership evidence from the engine's receipt, never the catalog or lockfile), the generated `marketplaceName` and `marketplaceRoot`, and optionally `previousMarketplaceRoot`, a comparison value only.
+
+Planning never writes or starts the host. Only `project` scope is supported (`unsupported-scope` otherwise). An entry that matches neither the desired set nor the previous evidence is foreign and refuses the plan. Failure codes: `unsupported-scope`, `unknown-package`, `invalid-plugin-path`, `io-failed`, `unsupported-object`, `outside-project`.
+
+The shared planning helpers are published on `@agent-facets/adapter/plugin-registration`, not the root. First-party hosts today:
+
+| Adapter | Native plugins |
+| --- | --- |
+| `claude-code` | Yes: `.claude/settings.local.json`, marketplace `.claude-plugin/marketplace.json` |
+| `codex` | Yes: `.codex/config.toml`, marketplace `.agents/plugins/marketplace.json`. Reads `plugin.json` or `.codex-plugin/plugin.json` and requires them to agree when both exist |
+| `opencode` | No |
+
 ## API versions
 
 The current adapter SDK API is `0.3`, the read-only planning contract. This CLI supports exactly `{0.3}`. Support is set membership, not ordering, so `0.2` is not close enough to `0.3`.
@@ -155,4 +176,6 @@ An adapter with `assets: false` and `mcpServers: false` still validates manifest
 
 - [Custom adapters guide](/guides/custom-adapters)
 - [`facet adapter add`](/cli/adapters/add)
+- [Native plugins in a manifest](/specification/manifest#native-plugins)
+- [Native plugin install rules](/specification/install#native-plugins)
 - [MCP server declarations](/specification/manifest#mcp-server-declarations)
