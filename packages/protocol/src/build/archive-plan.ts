@@ -258,6 +258,7 @@ interface PlannedPath {
 export function planArchiveEntries(manifest: ArchivePlanInput): ArchivePlanResult {
   const errors: ArchivePlanError[] = []
   const planned: PlannedPath[] = [{ entry: { kind: 'manifest', path: MANIFEST_PATH }, declarationSite: '' }]
+  const nativeBearing = manifest.plugins !== undefined && Object.keys(manifest.plugins).length > 0
 
   // 1. Conventional primary-asset paths, derived from manifest keys. Both
   //    the path and the declaration site come from the shared authored-path
@@ -330,13 +331,16 @@ export function planArchiveEntries(manifest: ArchivePlanInput): ArchivePlanResul
         )
         continue
       }
-      if (declared.split('/')[0] === PLUGINS_DIRECTORY) {
+      // The root `plugins` path is reserved only by a native-bearing manifest
+      // (a nonempty `plugins` declaration, i.e. a 0.3 release). Loose 0.1/0.2
+      // archives may still declare a file named `plugins` or `plugins/...`.
+      if (nativeBearing && declared.split('/')[0] === PLUGINS_DIRECTORY) {
         errors.push(
           planError(
             'site-top-level-under-plugins',
             site,
             declared,
-            `Top-level files must not resolve under ${PLUGINS_DIRECTORY}/. Declare native payloads in "plugins" instead.`,
+            `Top-level files of a native-bearing facet must not resolve under ${PLUGINS_DIRECTORY}/. Declare native payloads in "plugins" instead.`,
             `top-level paths outside ${PLUGINS_DIRECTORY}/`,
           ),
         )

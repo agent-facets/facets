@@ -27,10 +27,14 @@
  * Contract:
  * R1. `expected.hashes` maps canonical inner-archive paths to authenticated
  *     `sha256:` hashes and must cover `facet.json` and every declared file.
- * E1. A facet without `plugins` yields an empty map, unless the authenticated
- *     hashes carry `plugins/` entries: then the on-disk manifest must still be
- *     the authenticated bytes and equal the loaded manifest, so a native
- *     package swapped for a loose-only one is refused, never read as legacy.
+ * E1. A facet without `plugins` yields an empty map. When the authenticated
+ *     hashes carry `plugins/` entries (or a native digest is recorded), the
+ *     on-disk manifest must still be the authenticated bytes and equal the
+ *     loaded manifest, so a native package swapped for a loose-only one is
+ *     refused, never read as legacy. The prefix alone never makes a facet
+ *     native: a loose release may ship a file named `plugins` or
+ *     `plugins/reference.txt`; only authenticated declared plugins or a
+ *     recorded native digest do.
  * E2. Success yields, per adapter, the declared files sorted by path with
  *     exact bytes and declared mode.
  * I1. The result is identical for local, git, cold and warm registry reads of
@@ -151,9 +155,13 @@ export function readNativeVariants(
   expected: NativeSourceExpectation,
 ): ReadNativeVariantsResult {
   const plugins = manifest.plugins
-  const authenticatedNative = Object.keys(expected.hashes).some((path) => path.startsWith(`${PLUGINS_DIRECTORY}/`))
+  // A `plugins/` hash prefix only says the facet.json bytes must be
+  // authenticated; it never decides nativeness (a loose release may ship a
+  // file named `plugins` or `plugins/reference.txt`).
+  const prefixed = Object.keys(expected.hashes).some((path) => path.startsWith(`${PLUGINS_DIRECTORY}/`))
   // Legacy and loose-only loads acquire no native prerequisite.
-  if (plugins === undefined && !authenticatedNative) return { ok: true, variants: new Map() }
+  if (plugins === undefined && !prefixed && expected.nativeDigest === undefined)
+    return { ok: true, variants: new Map() }
 
   if (plugins !== undefined) {
     const planned = planArchiveEntries(manifest)
@@ -187,13 +195,18 @@ export function readNativeVariants(
   if (canonicalJson(onDisk.data) !== canonicalJson(manifest)) {
     return fail(FACET_MANIFEST_FILE, 'Loaded manifest differs from the verified manifest.', 'same', 'differs')
   }
+  // Nativeness comes only from the authenticated declaration (equal to the
+  // loaded manifest here) or an independently proved native digest.
   if (plugins === undefined) {
-    return fail(
-      FACET_MANIFEST_FILE,
-      'Authenticated hashes carry native files the manifest does not declare.',
-      'plugins declared',
-      'none',
-    )
+    if (expected.nativeDigest !== undefined) {
+      return fail(
+        FACET_MANIFEST_FILE,
+        'A native digest is recorded but the authenticated manifest declares no plugins.',
+        'plugins declared',
+        'none',
+      )
+    }
+    return { ok: true, variants: new Map() }
   }
 
   const authenticatedDigest = computeNativeDigest(plugins, expected.hashes)

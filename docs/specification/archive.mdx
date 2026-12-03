@@ -98,7 +98,10 @@ A verifier MUST reject:
 - a `0.2` archive, or a legacy manifest, that declares `plugins`: the payload would otherwise be lost silently;
 - an `executables` entry that is not an exact member of the same adapter's `files`, or is listed twice;
 - an adapter name that is not a single valid name segment, and a plugin with no files;
-- a top-level `files` entry that resolves under `plugins/`.
+- an explicit empty `plugins` object;
+- in a manifest that declares plugins, a top-level `files` entry that is `plugins` or resolves under `plugins/`.
+
+The `plugins` root is reserved only by a native-bearing manifest. A `0.1` or `0.2` archive without `plugins` MAY declare a regular file named `plugins` or `plugins/reference.txt` as an ordinary archive-only `files` entry, and `assets/plugins/reference.txt` is never reserved.
 
 ### Older readers
 

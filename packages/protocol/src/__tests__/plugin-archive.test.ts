@@ -12,6 +12,11 @@
  * E2. A 0.2 or 0.1 archive that claims `plugins` fails (no silent loss).
  * I1. 0.1 and 0.2 behavior is unchanged: SUPPORTED_FACET_VERSIONS stays
  *     [0.1, 0.2] and a plugin-free archive still verifies as 0.2.
+ * R3. Only a manifest declaring a nonempty `plugins` reserves the root
+ *     `plugins` path: a loose 0.2 archive may declare a regular file named
+ *     `plugins` or `plugins/reference.txt` as archive-only content, and
+ *     `assets/plugins/...` is never reserved. An explicit empty `plugins: {}`
+ *     is invalid authoring even beside a valid loose asset.
  * L1. The native digest binds descriptor, path/mode facts and bytes: flipping
  *     an executable bit, a path, or a byte changes it.
  */
@@ -227,5 +232,38 @@ describe('plugin archive 0.3', () => {
     const result = await verify(loose.outerBytes)
     if (!result.ok) throw new Error('loose failed')
     expect(result.data.archiveVersion).toBe(0.2)
+  })
+
+  test('R3: a loose 0.2 archive may declare a file named plugins or plugins/reference.txt', async () => {
+    for (const declared of ['plugins', 'plugins/reference.txt', 'assets/plugins/reference.txt']) {
+      const inner = {
+        'facet.json': JSON.stringify({
+          name: 'loose',
+          version: '1.0.0',
+          agents: { a: { description: 'd' } },
+          files: [declared],
+        }),
+        'agents/a.md': '# a',
+        [declared]: 'reference',
+      }
+      const result = await verify(buildCurrentArchive(inner).outerBytes)
+      if (!result.ok) throw new Error(`${declared}: ${JSON.stringify(result.failure)}`)
+      expect(result.data.archiveVersion).toBe(0.2)
+      const kinds = Object.fromEntries(result.data.entries.map((e) => [e.path, e.kind]))
+      expect(kinds[declared]).toBe('archive-only')
+    }
+  })
+
+  test('R3: a native-bearing manifest still reserves plugins and plugins/', () => {
+    for (const declared of ['plugins', 'plugins/reference.txt', 'plugins/claude/extra.sh']) {
+      expect(validateFacetManifest(manifestJson(PLUGINS, { files: [declared] })).ok).toBe(false)
+    }
+    expect(validateFacetManifest(manifestJson(PLUGINS, { files: ['assets/plugins/reference.txt'] })).ok).toBe(true)
+  })
+
+  test('R3: an explicit empty plugins object is invalid even beside a loose asset', () => {
+    const json = JSON.stringify({ name: 'x', version: '1.0.0', agents: { a: { description: 'd' } }, plugins: {} })
+    expect(validateFacetManifest(json).ok).toBe(false)
+    expect(planArchiveEntries({ agents: { a: {} }, plugins: {}, files: ['plugins/r.txt'] }).ok).toBe(true)
   })
 })

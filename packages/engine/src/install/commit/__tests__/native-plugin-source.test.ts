@@ -18,6 +18,11 @@
  * R3. Native reads use the per-file hashes captured by the audit (registry hit,
  *     Git hit) and never a sidecar reread: a different, coherent cache writer's
  *     payload or declaration, or a native-to-loose replacement, is refused.
+ * R5. A loose release may ship a regular file named `plugins` or
+ *     `plugins/reference.txt` as archive-only content: its prefix only makes
+ *     the source authenticate exact facet.json bytes, and only authenticated
+ *     declared plugins (or an independently proved native digest) make it
+ *     native. A forged loose manifest never overrides native trusted evidence.
  * R4. The entire validated on-disk manifest must equal the loaded one, and a
  *     map with `plugins/` entries is verified even for a manifest with no
  *     plugins; legacy maps without native entries need nothing.
@@ -537,5 +542,57 @@ describe('authenticated snapshot binding (R3, R4)', () => {
     expect(readNativeVariants(dir, manifest(), { hashes: hashesFor(dir, withDescription) }).ok).toBe(false)
     const same = { ...manifest(), description: 'other' } as unknown as FacetManifest
     expect(readNativeVariants(dir, same, { hashes: hashesFor(dir, withDescription) }).ok).toBe(true)
+  })
+
+  async function looseWithReserved(name: string, declared: string) {
+    const dir = join(root, name)
+    mkdirSync(join(dir, 'skills/s'), { recursive: true })
+    writeFileSync(
+      join(dir, 'facet.json'),
+      JSON.stringify({ name: NAME, version: '1.0.0', skills: { s: { description: 's skill' } }, files: [declared] }),
+    )
+    writeFileSync(join(dir, 'skills/s/SKILL.md'), '# s\n')
+    mkdirSync(dirname(join(dir, declared)), { recursive: true })
+    writeFileSync(join(dir, declared), 'reference\n')
+    const built = await runBuildPipeline(dir, [])
+    if (!built.ok) throw new Error(JSON.stringify(built))
+    return { dir, built }
+  }
+
+  test('R5: a warm Git loose release declaring plugins or plugins/reference.txt is archive-only, never native', async () => {
+    for (const declared of ['plugins', 'plugins/reference.txt']) {
+      const variant = await looseWithReserved(`reserved-${declared.replace('/', '-')}`, declared)
+      expect(variant.built.facetVersion).toBe(FACET_ARCHIVE_VERSION)
+      expect(variant.built.nativeDigest).toBeUndefined()
+      replaceSlotOrPut('git', variant)
+      const result = await resolveGitFacet(gitArgs(variant.built.integrity))
+      if (!result.ok) throw new Error(`${declared}: ${JSON.stringify(result.failure)}`)
+      expect(result.value.native.size).toBe(0)
+    }
+  })
+
+  function replaceSlotOrPut(kind: 'registry' | 'git', variant: Variant) {
+    evictCacheSlot(cachePath({ kind, name: NAME, version: '1.0.0' }))
+    putSlot(kind, variant)
+  }
+
+  test('R5: readNativeVariants treats authenticated loose bytes with a plugins/ hash as non-native', async () => {
+    const variant = await looseWithReserved('reserved-direct', 'plugins/reference.txt')
+    const loose = JSON.parse(await Bun.file(join(variant.dir, 'facet.json')).text()) as FacetManifest
+    const hashes = variant.built.fileHashes
+    expect(readNativeVariants(variant.dir, loose, { hashes }).ok).toBe(true)
+    // An independently proved native digest over a manifest declaring none is refused.
+    const proved = readNativeVariants(variant.dir, loose, { hashes, nativeDigest: `sha256:${'0'.repeat(64)}` })
+    expect(proved.ok).toBe(false)
+  })
+
+  test('R5: a forged loose manifest is refused when trusted evidence declares native', async () => {
+    const native = await builtVariant('forged-native', FILES)
+    const forged = { name: NAME, version: '1.0.0', skills: { s: { description: 's' } } } as unknown as FacetManifest
+    const result = readNativeVariants(native.dir, forged, {
+      hashes: native.built.fileHashes,
+      nativeDigest: native.built.nativeDigest,
+    })
+    expect(result.ok).toBe(false)
   })
 })

@@ -148,6 +148,12 @@ export const FacetManifestSchema = type({
   const hasServers = data.servers && Object.keys(data.servers).length > 0
   const hasPlugins = data.plugins && Object.keys(data.plugins).length > 0
 
+  // An explicit empty `plugins` object is never a valid declaration: it would
+  // select the native archive format with nothing to ship.
+  if (data.plugins !== undefined && Object.keys(data.plugins).length === 0) {
+    ctx.mustBe('plugins: must declare at least one adapter when present')
+  }
+
   if (!hasSkills && !hasAgents && !hasCommands && !hasFacets && !hasServers && !hasPlugins) {
     ctx.mustBe('Manifest must include at least one deliverable (skills, agents, commands, facets, or servers)')
   }

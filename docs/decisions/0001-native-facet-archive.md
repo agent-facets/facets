@@ -17,8 +17,12 @@ paths are relative to the implicit `plugins/<adapter>/`. `planArchiveEntries`
 derives `plugins/<adapter>/<path>` as existing `archive-only` entries, so the
 engine's asset plan keeps classifying them as archive-only and the loose-asset
 materialization switch stays closed. `executables` must be an exact subset of
-`files`; adapter names use the single-segment grammar; a top-level `files`
-entry may not resolve under `plugins/`. The build manifest never expands
+`files`; adapter names use the single-segment grammar. Only a native-bearing
+manifest (nonempty `plugins`) reserves the root: there, a top-level `files`
+entry may not be or resolve under `plugins/`. Loose 0.1/0.2 releases keep
+accepting a declared file named `plugins` or `plugins/reference.txt` as
+archive-only content, and `assets/plugins/...` is never reserved. An explicit
+empty `plugins: {}` is invalid authoring. The build manifest never expands
 membership.
 
 **Version tag.** `facetVersion: 0.3` is used only for native-bearing archives
@@ -48,6 +52,8 @@ plugins fails too, so the tag cannot label a loose release.
 
 ## Consequences
 
-Producers must emit 0.3 for native releases (out of scope here). The authoring
-build pipeline still writes 0.2, so a plugin-declaring facet built today fails
-verification until the producer lands.
+The authoring build pipeline emits 0.3 with `native.digest` for a facet that
+declares plugins, and 0.2 otherwise. Source readers treat a `plugins/` hash
+prefix only as a cue to authenticate the exact `facet.json` bytes; a facet is
+native only by its authenticated declaration or an independently proved native
+digest, so a loaded loose manifest never overrides native trusted evidence.

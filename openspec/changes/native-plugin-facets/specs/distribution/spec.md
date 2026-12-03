@@ -21,7 +21,7 @@ A facet whose manifest declares `plugins` SHALL be built as archive format `0.3`
 
 ### Requirement: The native digest binds descriptor, modes and bytes
 
-The native digest SHALL be the SHA-256 of the canonical JSON of the plugin descriptor with adapters and files sorted, each file's declared mode, and each file's verified content hash, recorded as `sha256:<hex>`. Modes SHALL be `755` for a declared executable and `644` otherwise. A verifier SHALL recompute the digest from the embedded manifest and per-file hashes and SHALL reject an archive whose recorded digest differs. Each `executables` entry SHALL be an exact member of the same adapter's `files`, listed once. Plugin files SHALL be archive-only entries and SHALL NOT appear as loose assets. Top-level `files` SHALL NOT resolve under `plugins/`.
+The native digest SHALL be the SHA-256 of the canonical JSON of the plugin descriptor with adapters and files sorted, each file's declared mode, and each file's verified content hash, recorded as `sha256:<hex>`. Modes SHALL be `755` for a declared executable and `644` otherwise. A verifier SHALL recompute the digest from the embedded manifest and per-file hashes and SHALL reject an archive whose recorded digest differs. Each `executables` entry SHALL be an exact member of the same adapter's `files`, listed once. Plugin files SHALL be archive-only entries and SHALL NOT appear as loose assets. In a manifest that declares a nonempty `plugins`, top-level `files` SHALL NOT be `plugins` or resolve under `plugins/`; a manifest without plugins SHALL keep accepting such paths as archive-only entries, and an explicit empty `plugins` object SHALL be invalid.
 
 #### Scenario: Tampered mode declaration
 
