@@ -103,14 +103,10 @@ function planConfig(request: PlanNativeRegistrationRequest): SettingsPlan {
     for (const edit of edits.changed) {
       const table = parsed[edit.table]
       const next = isPlainObject(table) ? table : {}
-      if (edit.desired === undefined) {
-        delete next[edit.key]
-        // A table this removal emptied goes with it.
-        if (Object.keys(next).length === 0 && isPlainObject(table)) {
-          delete parsed[edit.table]
-          continue
-        }
-      } else
+      // A parent table emptied by a removal stays as an empty table: the patcher
+      // would drop its header yet keep its children, failing semantic verification.
+      if (edit.desired === undefined) delete next[edit.key]
+      else
         Object.defineProperty(next, edit.key, {
           value: edit.desired,
           enumerable: true,
@@ -123,7 +119,7 @@ function planConfig(request: PlanNativeRegistrationRequest): SettingsPlan {
     const format = current.text === null ? TomlFormat.default() : TomlFormat.autoDetectFormat(current.text)
     format.inlineTableStart = 2
     document.patch(parsed, format)
-    let rendered = document.toTomlString
+    let rendered = withEmptyTables(document.toTomlString, parsed, edits.changed)
     if (!rendersIntended(rendered, parsed)) {
       // The patcher can place a new key in the root when its parent table
       // exists only implicitly (`[plugins."other"]` with no `[plugins]`). New
@@ -149,6 +145,32 @@ function planConfig(request: PlanNativeRegistrationRequest): SettingsPlan {
   } catch (error) {
     return refuseNativePlan(path, errorMessage(error))
   }
+}
+
+/**
+ * The patcher drops a parent table's header once its last child is removed, when
+ * that parent existed only implicitly (`[marketplaces."x"]` with no `[marketplaces]`).
+ * Re-add the header of each parent the edit emptied, so it renders as an empty table.
+ */
+function withEmptyTables(
+  text: string,
+  intended: Record<string, unknown>,
+  changed: readonly PluginConfigEdit[],
+): string {
+  let rendered: Record<string, unknown>
+  try {
+    rendered = parseDocument(text).toJsObject
+  } catch {
+    return text
+  }
+  const absent = [...new Set(changed.map((edit) => edit.table))].filter((table) => {
+    const value = intended[table]
+    return isPlainObject(value) && Object.keys(value).length === 0 && !isPlainObject(rendered[table])
+  })
+  if (absent.length === 0) return text
+  const separator = text === '' || text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n'
+  const headers = absent.map((table) => stringifyToml({ [table]: {} }).trimEnd())
+  return `${text}${separator}${headers.join('\n\n')}\n`
 }
 
 /** Whether the rendered text decodes to exactly the document that was intended. */

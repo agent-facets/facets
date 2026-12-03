@@ -228,6 +228,33 @@ describe('registration', () => {
   })
 })
 
+describe('last-client retirement', () => {
+  // Packet clauses (retirement): E1 the last owned plugin and its store are retired from a first-install
+  // document with explicit root parents; R1 unrelated TOML data survives and the semantic guard still
+  // rejects an invalid patch.
+  test('E1 retiring the last owned plugin from a first install keeps the empty parent tables', async () => {
+    await applied(request())
+    expect(configText()).toContain('[marketplaces]')
+    expect(configText()).toContain('[plugins]')
+    const retire = await plugins?.planRegistration(request({ desiredPlugins: [], previousPlugins: [OLD] }))
+    if (!retire?.ok || retire.action.kind !== 'mutate') throw new Error(`expected mutate: ${JSON.stringify(retire)}`)
+    commitPlannedAction(retire.action)
+    expect(config()).toEqual({ marketplaces: {}, plugins: {} })
+    expect(configText()).not.toContain(MARKET)
+    expect(() => readFileSync(join(market, CATALOG))).toThrow()
+  })
+
+  test('R1 unrelated TOML data survives retirement; a foreign plugin keeps its parent table', async () => {
+    put(CONFIG, '# keep me\nmodel = "x"\n\n[marketplaces]\n\n[plugins]\n[plugins."other@elsewhere"]\nenabled = true\n')
+    await applied(request())
+    const retire = await plugins?.planRegistration(request({ desiredPlugins: [], previousPlugins: [OLD] }))
+    if (!retire?.ok || retire.action.kind !== 'mutate') throw new Error(`expected mutate: ${JSON.stringify(retire)}`)
+    commitPlannedAction(retire.action)
+    expect(configText()).toContain('# keep me')
+    expect(config()).toEqual({ model: 'x', marketplaces: {}, plugins: { 'other@elsewhere': { enabled: true } } })
+  })
+})
+
 describe('foreign state', () => {
   test('R3 a modified plugin key refuses the plan untouched', async () => {
     await applied(request())
