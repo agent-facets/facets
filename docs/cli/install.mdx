@@ -280,7 +280,7 @@ If the adapter that registered a plugin is not selected, a run that would update
 
 #### Recovery
 
-If native files exist under `.facets/native-plugins` but the receipt is missing, unreadable, or for another checkout, the run fails with the ownership problem listed and writes nothing. Nothing is deleted, and nothing is adopted automatically. Restore or remove the native files you own under `.facets/native-plugins`, then re-run `facet install`. Rebuilding ownership in place needs every involved host, the exact verified bytes and modes, and registrations already in place; the CLI has no flag for it today.
+If native files exist under `.facets/native-plugins` but the receipt is missing, unreadable, or for another checkout, the run fails with the ownership problem listed and writes nothing. Nothing is deleted, and nothing is adopted automatically. The CLI has no in-place recovery switch. Prefer to restore the matching receipt from backup, then re-run `facet install`. If you clean up by hand instead, review first and remove only the generated native package and marketplace files under `.facets/native-plugins`, plus the related Facets-owned marketplace and plugin entries in `.claude/settings.local.json` (Claude Code) or `.codex/config.toml` (Codex). Leave all other host configuration and files intact. A receipt that is unusable must be addressed before you re-run, and a valid unrelated receipt must not be removed. Entries left in host settings after the files are gone make the retry fail as foreign or changed.
 
 <Note>
   Native plugin facets are built as archive format `0.3`. A CLI or registry that cannot read `0.3` refuses them rather than installing the facet without its plugin. Other facets are unaffected.

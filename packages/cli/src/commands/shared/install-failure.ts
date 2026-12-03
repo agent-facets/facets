@@ -214,7 +214,7 @@ function nativeFix(code: string, rollback: RollbackOutcome, command: InstallComm
       return `${state}; select the adapter that registered the plugins listed above, then re-run 'facet ${command}'`
     case 'recovery-required':
     case 'recovery-refused':
-      return `${state}; restore or remove the native plugin files under .facets/native-plugins, then re-run 'facet ${command}'`
+      return `${state}; the CLI has no in-place recovery switch. Prefer to restore the matching receipt from backup. Otherwise, after review, remove only the generated native package and marketplace files under .facets/native-plugins and the related Facets-owned marketplace and plugin entries in .claude/settings.local.json or .codex/config.toml, and keep all other host configuration and files. Address an unusable receipt before re-running 'facet ${command}'; never remove a valid unrelated receipt`
     default:
       return `${state}; resolve the native plugin problem listed above, then re-run 'facet ${command}'`
   }

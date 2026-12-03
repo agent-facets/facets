@@ -519,3 +519,29 @@ describe('installFailureFix — a collision in the recorded set', () => {
     expect(installFailureFix(locked, partial, 'install')).toContain(describeDiskState(partial))
   })
 })
+
+describe('installFailureFix — native recovery guidance', () => {
+  const recovery = (code: string) =>
+    ({ code: 'NATIVE_PLUGINS_REFUSED', failure: { code, problems: [] } }) as unknown as RunInstallFailure
+
+  test.each([
+    'recovery-required',
+    'recovery-refused',
+  ])('%s prefers restoring the receipt and scopes cleanup', (code) => {
+    const fix = installFailureFix(recovery(code), notNeeded, 'install')
+    expect(fix).toContain('restore the matching receipt from backup')
+    expect(fix).toContain('no in-place recovery switch')
+    expect(fix).toContain('.facets/native-plugins')
+    expect(fix).toContain('marketplace')
+    expect(fix).toContain('.claude/settings.local.json')
+    expect(fix).toContain('.codex/config.toml')
+    expect(fix).toContain('unusable receipt')
+    expect(fix).toContain('before re-running')
+    expect(fix).toContain('valid unrelated receipt')
+    expect(fix).toContain('facet install')
+  })
+
+  test('other native refusals keep their remedy', () => {
+    expect(installFailureFix(recovery('approval-required'), notNeeded, 'add')).toContain('--accept-native-plugins')
+  })
+})
