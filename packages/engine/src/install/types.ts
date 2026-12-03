@@ -23,6 +23,40 @@ import type { McpConsentPolicy, McpConsentRequest } from './mcp/consent.ts'
 import type { McpDocumentOverlap } from './mcp/documents.ts'
 import type { McpConfigurationOutcome, McpConsentRequestSummary, McpInstallOutcomes } from './mcp/outcomes.ts'
 import type { McpContractViolation } from './mcp/prepare.ts'
+import type { NativePending, NativePluginFailure, NativeRecoveryScope } from './native-plugins.ts'
+
+/**
+ * What the caller authorizes for native plugin registration.
+ *
+ * `activation` covers claims new to this machine only; `recovery` is the
+ * explicit scope for rebuilding a lost ownership receipt and never implies
+ * activation. Both absent means "this caller cannot answer": a run that needs
+ * either fails with the complete request and writes nothing.
+ */
+export interface NativePluginApproval {
+  readonly activation?: boolean
+  readonly recovery?: NativeRecoveryScope
+}
+
+/** One native plugin this machine owns after the operation. */
+export interface NativeRegisteredPlugin {
+  readonly facet: string
+  readonly adapter: string
+  readonly package: string
+  readonly version: string
+  readonly status: 'added' | 'updated' | 'unchanged'
+}
+
+/**
+ * What an operation did to native plugin registration, reported only after
+ * the whole transaction committed. `pending` variants had no available host:
+ * they are visible, never claimed and never written for.
+ */
+export interface NativeInstallOutcome {
+  readonly registered: ReadonlyArray<NativeRegisteredPlugin>
+  readonly retired: ReadonlyArray<{ readonly facet: string; readonly adapter: string; readonly package: string }>
+  readonly pending: ReadonlyArray<NativePending>
+}
 
 /**
  * Which kind of contribution a materialization override names.
@@ -428,6 +462,7 @@ export type LockfileDriftEntry =
 export type TransactionSubject =
   | { kind: 'asset'; facet: string; adapter: string; asset: AssetIdentity }
   | { kind: 'mcp'; adapter: string }
+  | { kind: 'native-plugins' }
   | { kind: 'project-files' }
 
 /**
@@ -777,6 +812,13 @@ export type RunInstallFailure =
    * was mutated — consent settles before the journal opens.
    */
   | { code: 'MCP_CONSENT_DECLINED'; request: McpConsentRequestSummary }
+  /**
+   * Native plugin planning refused: approval missing, a conflict, an
+   * unavailable host holding a claim, a registration the host cannot plan, or
+   * a lost ownership receipt. Raised before the journal opens, or by the late
+   * re-plan, so every arm leaves the project as it was.
+   */
+  | { code: 'NATIVE_PLUGINS_REFUSED'; failure: NativePluginFailure }
   | { code: 'ABORTED' }
 
 /**
@@ -821,6 +863,8 @@ export type RunInstallResult =
        * reconciliation, and the approval that authorized it.
        */
       mcp: McpInstallOutcomes
+      /** What this operation did to native plugin registration. */
+      native?: NativeInstallOutcome
     }
   | {
       ok: false
@@ -940,6 +984,11 @@ export interface MutationInteractions {
    * must never be the act that also accepts overwriting a file.
    */
   resolveAssetTakeover?: AssetTakeoverResolver
+  /**
+   * Authority for native plugin registration. Absence is "cannot answer", so
+   * a run that would activate a claim new to this machine fails instead.
+   */
+  nativeApproval?: NativePluginApproval
 }
 
 /**
@@ -971,6 +1020,8 @@ export type InstallOperation =
        * it, so the interactive arm is not offered here.
        */
       mcpConsent?: Exclude<McpConsentPolicy, { kind: 'interactive' }>
+      /** Pre-approval only, like MCP: frozen reproduces intent and never prompts. */
+      nativeApproval?: NativePluginApproval
     }
   | ({ kind: 'add'; additions: NonEmptyArray<Addition> } & MutationInteractions)
   | ({ kind: 'remove'; removals: NonEmptyArray<Removal> } & MutationInteractions)

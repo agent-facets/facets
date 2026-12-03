@@ -4,7 +4,7 @@ import type { AssetTakeoverResolver } from '../asset-takeover.ts'
 import type { CollisionResolver } from '../commit/compose.ts'
 import type { McpConsentPolicy } from '../mcp/consent.ts'
 import { runInstall } from '../run-install.ts'
-import type { InstallOperation, OnLog, RunInstallResult, StageEvent } from '../types.ts'
+import type { InstallOperation, NativePluginApproval, OnLog, RunInstallResult, StageEvent } from '../types.ts'
 import { type AddPrepareFailure, type AddSource, type PrepareAddResult, prepareAdd } from './prepare.ts'
 
 export type { AddPrepareFailure, AddSource, PrepareAddResult }
@@ -48,6 +48,8 @@ export interface RunAddOptions {
    * non-interactive behavior.
    */
   resolveAssetTakeover?: AssetTakeoverResolver
+  /** Native plugin approval, forwarded to `runInstall`. */
+  nativeApproval?: NativePluginApproval
 }
 
 /**
@@ -95,6 +97,7 @@ export async function runAdd(opts: RunAddOptions): Promise<RunAddResult> {
     ...(opts.resolveCollisions ? { resolveCollisions: opts.resolveCollisions } : {}),
     ...(opts.mcpConsent ? { mcpConsent: opts.mcpConsent } : {}),
     ...(opts.resolveAssetTakeover ? { resolveAssetTakeover: opts.resolveAssetTakeover } : {}),
+    ...(opts.nativeApproval ? { nativeApproval: opts.nativeApproval } : {}),
   }
   const additions = [...prep.additions]
   const operation: InstallOperation = isNonEmpty(additions)

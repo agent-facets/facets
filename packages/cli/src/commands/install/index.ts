@@ -7,7 +7,13 @@ import { writeCliError } from '../../util/errors.ts'
 import { writeInstallFailureDetail } from '../../util/install-detail.ts'
 import { canPromptInteractively } from '../../util/interactive.ts'
 import { ensureAdapters } from '../shared/ensure-adapters.ts'
-import { ACCEPT_MCP_FLAG, INSTALL_PIPELINE_FLAGS, mcpConsentPolicy } from '../shared/flags.ts'
+import {
+  ACCEPT_MCP_FLAG,
+  ACCEPT_NATIVE_FLAG,
+  INSTALL_PIPELINE_FLAGS,
+  mcpConsentPolicy,
+  nativePluginApproval,
+} from '../shared/flags.ts'
 import { installFailureDetail, installFailureFix } from '../shared/install-failure.ts'
 
 /**
@@ -42,6 +48,7 @@ export const installCommand: Command = {
     const verbose = flags.verbose === true
     const frozenLockfile = flags['frozen-lockfile'] === true
     const acceptMcp = flags[ACCEPT_MCP_FLAG] === true
+    const native = nativePluginApproval(flags[ACCEPT_NATIVE_FLAG] === true)
 
     const projectRoot = process.cwd()
 
@@ -86,11 +93,13 @@ export const installCommand: Command = {
                 kind: 'reproduce',
                 frozen: true,
                 ...(consent.kind === 'interactive' ? {} : { mcpConsent: consent }),
+                ...native,
               }
             : {
                 kind: 'reproduce',
                 frozen: false,
                 mcpConsent: consent,
+                ...native,
                 ...(mayPrompt ? { resolveCollisions, resolveAssetTakeover } : {}),
               }
           const result = await runInstall({

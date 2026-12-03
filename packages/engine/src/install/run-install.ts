@@ -1,5 +1,6 @@
-import { join } from 'node:path'
-import { fileStatesEqual, isNonEmpty } from '@agent-facets/common'
+import { dirname, join } from 'node:path'
+import type { Adapter } from '@agent-facets/adapter'
+import { fileStatesEqual, inspectFileState, isNonEmpty } from '@agent-facets/common'
 import type { PlannedServerConfiguration, SupportedLockfile } from '@agent-facets/protocol'
 import {
   CURRENT_LOCKFILE_VERSION,
@@ -52,6 +53,21 @@ import {
   summarizeMcpConsentRequest,
 } from './mcp/outcomes.ts'
 import { prepareMcpServers } from './mcp/prepare.ts'
+import {
+  loadNativeReceipt,
+  type NativeClaim,
+  type NativeReceiptLoad,
+  nativeReceiptPath,
+  sha256Hex,
+} from './native-plugin-receipt.ts'
+import type { NativeVariant } from './native-plugin-source.ts'
+import {
+  type NativeFacetInput,
+  type NativePluginPlan,
+  nativeMarketplaceRelativeRoot,
+  planNativePlugins,
+  replanNativeRegistrations,
+} from './native-plugins.ts'
 import { ownEntry } from './own-entry.ts'
 import { readProjectReceipt } from './receipt.ts'
 import { refineRemoval } from './remove/refine.ts'
@@ -59,6 +75,8 @@ import { rollbackAndFail, summarize } from './run-install-support.ts'
 import type {
   FacetOutcome,
   InstallOperation,
+  NativeInstallOutcome,
+  NativePluginApproval,
   RemovalMigrationContext,
   RunInstallFailure,
   RunInstallOptions,
@@ -242,6 +260,13 @@ export async function runInstall(opts: RunInstallOptions): Promise<RunInstallRes
     const receiptState = receiptRead.state
     const receiptPath = receiptState.kind === 'loaded' ? receiptState.record.path : receiptRead.canonical
     const receiptTarget = { path: receiptRead.path, canonical: receiptRead.canonical, file: receiptRead.file }
+    // The native ownership receipt is a separate record under the same
+    // receipts directory. Loaded under the lock, so its observed bytes are the
+    // precondition of the one batch that rewrites it.
+    const nativeCheckout = receiptRead.canonical
+    const nativeReceiptsDir = dirname(receiptRead.path)
+    const nativeLoad = loadNativeReceipt(nativeReceiptPath(nativeReceiptsDir, nativeCheckout), nativeCheckout)
+    const nativeApproval = approvalOf(operation.nativeApproval)
     if (receiptState.kind === 'loaded') {
       for (const invalid of receiptState.invalidEntries) {
         if (invalid.kind === 'asset') {
@@ -363,7 +388,18 @@ export async function runInstall(opts: RunInstallOptions): Promise<RunInstallRes
       onStage({ kind: 'removal-resolution-required', reason: refinement.reason.code })
     }
 
-    if (refinement !== null && refinement.kind === 'refined') {
+    // Remaining native claims must be provable from the bytes the receipt
+    // owns, because a refined removal resolves nothing. When they are not,
+    // the ordinary path re-resolves and re-verifies them instead.
+    const carriedNative =
+      refinement !== null && refinement.kind === 'refined'
+        ? carriedNativeInputs(nativeLoad, nativeCheckout, new Set(Object.keys(merged.desiredFacets)))
+        : null
+    if (refinement !== null && refinement.kind === 'refined' && carriedNative === null) {
+      onLog(() => '[verbose] removal needs full resolution (native-ownership-unverifiable)')
+    }
+
+    if (refinement !== null && refinement.kind === 'refined' && carriedNative !== null) {
       const refined = refinement.refinement
       onStage({ kind: 'install-start', totalFacets: effectiveRemovals.length })
 
@@ -403,6 +439,21 @@ export async function runInstall(opts: RunInstallOptions): Promise<RunInstallRes
       // that arrived while the run was still read-only.
       if (signal?.aborted) {
         return failureNoMutation({ code: 'ABORTED' })
+      }
+
+      // Retire only what this machine's receipt claims for the removed
+      // facets; every remaining claim is carried forward from its own owned
+      // bytes. Removal never grants activation.
+      const refinedNative = await planNativePlugins({
+        checkout: nativeCheckout,
+        receiptsDir: nativeReceiptsDir,
+        load: nativeLoad,
+        adapters,
+        desired: carriedNative,
+        approval: { activation: false, ...(nativeApproval.recovery ? { recovery: nativeApproval.recovery } : {}) },
+      })
+      if (!refinedNative.ok) {
+        return failureNoMutation({ code: 'NATIVE_PLUGINS_REFUSED', failure: refinedNative.failure })
       }
 
       // The steps below mirror the resolve path's Apply and commit, minus the
@@ -447,6 +498,10 @@ export async function runInstall(opts: RunInstallOptions): Promise<RunInstallRes
       })
       if (!refinedApplied.ok) {
         return rollbackAndFail(transaction, refinedApplied.failure, onLog)
+      }
+      const refinedNativeApplied = await applyNativePlugins(refinedNative.plan, adapters, transaction)
+      if (!refinedNativeApplied.ok) {
+        return rollbackAndFail(transaction, refinedNativeApplied.failure, onLog)
       }
 
       // Second checkpoint: the deletes are done and the tri-write is next, so
@@ -515,6 +570,7 @@ export async function runInstall(opts: RunInstallOptions): Promise<RunInstallRes
         summary: summarize(perFacetOutcomes, 0, deletion.deleted, refinedOutcomes),
         perFacet: perFacetOutcomes,
         mcp: refinedOutcomes,
+        ...nativeOutcomeField(refinedNative.plan, nativeLoad, adapters),
       }
     }
 
@@ -607,6 +663,27 @@ export async function runInstall(opts: RunInstallOptions): Promise<RunInstallRes
     // existing check below covers only an abort during the approval screen, so
     // an operation whose consent was already satisfied went from this
     // asynchronous read straight into the journal and the delete pass.
+    if (signal?.aborted) {
+      return failureNoMutation({ code: 'ABORTED' })
+    }
+
+    // 7b'. Native plugin planning, read-only and before any prompt: a refusal
+    //      (missing approval, conflict, a claim held by an unavailable host)
+    //      must cost nothing, and the user is not asked about MCP for an
+    //      operation that cannot proceed.
+    const nativePlanned = await planNativePlugins({
+      checkout: nativeCheckout,
+      receiptsDir: nativeReceiptsDir,
+      load: nativeLoad,
+      adapters,
+      desired: resolved
+        .filter((record) => record.native.size > 0)
+        .map((record) => ({ facet: record.facet, version: record.version, variants: record.native })),
+      approval: nativeApproval,
+    })
+    if (!nativePlanned.ok) {
+      return failureNoMutation({ code: 'NATIVE_PLUGINS_REFUSED', failure: nativePlanned.failure })
+    }
     if (signal?.aborted) {
       return failureNoMutation({ code: 'ABORTED' })
     }
@@ -736,6 +813,16 @@ export async function runInstall(opts: RunInstallOptions): Promise<RunInstallRes
     })
     if (!appliedMcp.ok) {
       return rollbackAndFail(transaction, appliedMcp.failure, onLog)
+    }
+
+    // 10b. Native plugin packages, host registrations, obsolete deletions and
+    //      the ownership receipt: one batch, applied after MCP so a document
+    //      both domains touch is re-planned from what MCP just wrote. A
+    //      failure anywhere in it, or in the project write that follows,
+    //      walks every journaled change back together.
+    const appliedNative = await applyNativePlugins(nativePlanned.plan, adapters, transaction)
+    if (!appliedNative.ok) {
+      return rollbackAndFail(transaction, appliedNative.failure, onLog)
     }
 
     // What this run actually reconciled. Every active configuration was —
@@ -884,6 +971,7 @@ export async function runInstall(opts: RunInstallOptions): Promise<RunInstallRes
       summary: summarize(perFacet, totalAssets, deletion.deleted, mcp),
       perFacet,
       mcp,
+      ...nativeOutcomeField(nativePlanned.plan, nativeLoad, adapters),
     }
   } finally {
     await installLock.release()
@@ -939,4 +1027,113 @@ export async function runInstall(opts: RunInstallOptions): Promise<RunInstallRes
       },
     }
   }
+}
+
+function approvalOf(approval: NativePluginApproval | undefined): {
+  activation: boolean
+  recovery?: NonNullable<NativePluginApproval['recovery']>
+} {
+  return { activation: approval?.activation === true, ...(approval?.recovery ? { recovery: approval.recovery } : {}) }
+}
+
+/**
+ * Re-plan every host registration against the documents as they are now, then
+ * apply the whole native batch through the run's journal.
+ */
+async function applyNativePlugins(
+  plan: NativePluginPlan,
+  adapters: ReadonlyArray<Adapter>,
+  transaction: FileTransaction,
+): Promise<{ ok: true } | { ok: false; failure: RunInstallFailure }> {
+  const replanned = await replanNativeRegistrations(plan, adapters)
+  if (!replanned.ok) return { ok: false, failure: { code: 'NATIVE_PLUGINS_REFUSED', failure: replanned.failure } }
+  const applied = transaction.apply(replanned.plan.action)
+  if (!applied.ok) {
+    return {
+      ok: false,
+      failure: { code: 'FILESYSTEM_TRANSACTION_FAILED', subject: { kind: 'native-plugins' }, batch: applied },
+    }
+  }
+  return { ok: true }
+}
+
+/**
+ * The verified-variant stand-ins for every claim whose facet remains, rebuilt
+ * from the exact bytes and modes the receipt owns. Null when any owned file
+ * is missing or differs: then nothing proves the remaining claims without
+ * resolving them, and the caller takes the ordinary path.
+ */
+function carriedNativeInputs(
+  load: NativeReceiptLoad,
+  checkout: string,
+  remaining: ReadonlySet<string>,
+): NativeFacetInput[] | null {
+  if (load.kind !== 'loaded') return []
+  const byFacet = new Map<string, { version: string; variants: Map<string, NativeVariant> }>()
+  for (const claim of load.receipt.claims) {
+    if (!remaining.has(claim.facet)) continue
+    const variant = variantFromClaim(claim, checkout)
+    if (variant === null) return null
+    const entry = byFacet.get(claim.facet) ?? { version: claim.nativeVersion, variants: new Map() }
+    if (entry.version !== claim.nativeVersion) return null
+    entry.variants.set(claim.adapter, variant)
+    byFacet.set(claim.facet, entry)
+  }
+  return [...byFacet].map(([facet, entry]) => ({ facet, version: entry.version, variants: entry.variants }))
+}
+
+function variantFromClaim(claim: NativeClaim, checkout: string): NativeVariant | null {
+  const first = claim.files[0]
+  const base = `${nativeMarketplaceRelativeRoot(claim.adapter)}/packages/${claim.package}/`
+  if (first === undefined || !first.path.startsWith(base)) return null
+  const address = first.path.slice(base.length).split('/')[0]
+  const root = `${base}${address}/`
+  const files: NativeVariant['files'][number][] = []
+  for (const file of claim.files) {
+    if (!file.path.startsWith(root)) return null
+    const inspected = inspectFileState(join(checkout, ...file.path.split('/')))
+    if (!inspected.ok || inspected.state.kind !== 'regular-file') return null
+    const { contents, mode } = inspected.state
+    if (mode !== file.mode || sha256Hex(contents) !== file.sha256) return null
+    files.push({
+      path: file.path.slice(root.length),
+      bytes: contents,
+      mode: file.mode,
+      hash: `sha256:${file.sha256}`,
+    })
+  }
+  return { adapter: claim.adapter, files }
+}
+
+/** What the committed native plan means for the caller, or nothing when it involved no native work. */
+function nativeOutcomeField(
+  plan: NativePluginPlan,
+  load: NativeReceiptLoad,
+  adapters: ReadonlyArray<Adapter>,
+): { native: NativeInstallOutcome } | Record<string, never> {
+  const available = new Set(adapters.filter((adapter) => adapter.plugins).map((adapter) => adapter.name))
+  const previous = load.kind === 'loaded' ? load.receipt.claims : []
+  const registered = plan.claims
+    .filter((claim) => available.has(claim.adapter))
+    .map((claim) => {
+      const prior = previous.find((entry) => entry.adapter === claim.adapter && entry.facet === claim.facet)
+      const status: 'added' | 'updated' | 'unchanged' =
+        prior === undefined ? 'added' : prior.releaseDigest === claim.releaseDigest ? 'unchanged' : 'updated'
+      return {
+        facet: claim.facet,
+        adapter: claim.adapter,
+        package: claim.package,
+        version: claim.nativeVersion,
+        status,
+      }
+    })
+  const retired = previous
+    .filter(
+      (claim) =>
+        available.has(claim.adapter) &&
+        !plan.claims.some((next) => next.adapter === claim.adapter && next.facet === claim.facet),
+    )
+    .map((claim) => ({ facet: claim.facet, adapter: claim.adapter, package: claim.package }))
+  if (registered.length === 0 && retired.length === 0 && plan.pending.length === 0) return {}
+  return { native: { registered, retired, pending: plan.pending } }
 }

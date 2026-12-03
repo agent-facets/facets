@@ -1,4 +1,4 @@
-import type { McpConsentPolicy, McpConsentResolver } from '@agent-facets/engine'
+import type { McpConsentPolicy, McpConsentResolver, NativePluginApproval } from '@agent-facets/engine'
 import type { FlagDef } from '../../commands.ts'
 
 /**
@@ -12,6 +12,13 @@ import type { FlagDef } from '../../commands.ts'
  * text a blocked user is reading.
  */
 export const ACCEPT_MCP_FLAG = 'accept-mcp'
+
+/**
+ * The flag that approves activating native plugin registrations new to this
+ * machine. Separate from `--accept-mcp`: approving a server's command says
+ * nothing about registering a host plugin, and neither authorizes the other.
+ */
+export const ACCEPT_NATIVE_FLAG = 'accept-native-plugins'
 
 /**
  * Flags shared by every command that can enter the install pipeline.
@@ -29,6 +36,19 @@ export const INSTALL_PIPELINE_FLAGS: Record<string, FlagDef> = {
     type: 'boolean',
     description: 'Approve the MCP server configuration this operation would write, without prompting',
   },
+  [ACCEPT_NATIVE_FLAG]: {
+    type: 'boolean',
+    description: 'Approve activating the native plugin registrations this operation would add, without prompting',
+  },
+}
+
+/**
+ * Native plugin authority for one run. Only the flag grants activation: no
+ * prompt exists for it, so an absent flag leaves the run unable to answer and
+ * the engine fails with the candidates listed, writing nothing.
+ */
+export function nativePluginApproval(acceptNative: boolean): { nativeApproval?: NativePluginApproval } {
+  return acceptNative ? { nativeApproval: { activation: true } } : {}
 }
 
 /**

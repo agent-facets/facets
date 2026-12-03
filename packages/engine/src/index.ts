@@ -223,6 +223,12 @@ export type {
   PrunedServerIntent,
 } from './install/mcp/outcomes.ts'
 export type { McpContractViolation } from './install/mcp/prepare.ts'
+export type {
+  NativeCandidate,
+  NativePending,
+  NativePluginFailure,
+  NativeRecoveryScope,
+} from './install/native-plugins.ts'
 // Prototype-safe access to records keyed by user-authored names. The CLI's
 // collision draft builds and rewrites exactly such a record before handing it
 // back as the resolver's answer, so it needs the same two primitives the
@@ -255,6 +261,9 @@ export type {
   MaterializationCollisionGroup,
   MaterializationOverrideRef,
   MutationInteractions,
+  NativeInstallOutcome,
+  NativePluginApproval,
+  NativeRegisteredPlugin,
   NoMutationReason,
   OnLog,
   ProjectSnapshot,

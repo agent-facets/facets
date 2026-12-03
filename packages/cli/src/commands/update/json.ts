@@ -4,6 +4,7 @@ import {
   describeVersionSpec,
   displayedVersion,
   hasAdvancingChoice,
+  type NativeInstallOutcome,
   type UpdatePlanRow,
 } from '@agent-facets/engine'
 import type { CliError } from '../../util/errors.ts'
@@ -54,6 +55,20 @@ export interface UpdateJsonCounts {
   unsupported: number
 }
 
+/**
+ * Native plugin registration this run did, flattened for scripts.
+ *
+ * An additive, optional member of schema version `1`: present only when the
+ * applied run involved native plugins, so every existing consumer's document
+ * is unchanged and a consumer that ignores unknown members keeps working.
+ */
+export interface UpdateJsonNative {
+  registered: Array<{ facet: string; adapter: string; package: string; version: string; status: string }>
+  retired: Array<{ facet: string; adapter: string; package: string }>
+  /** Variants no selected host could take: visible, never claimed. */
+  pending: Array<{ facet: string; adapter: string; version: string; reason: string; retained: boolean }>
+}
+
 export interface UpdateDocument {
   schemaVersion: string
   ok: true
@@ -61,6 +76,7 @@ export interface UpdateDocument {
   applied: boolean
   facets: UpdateJsonFacet[]
   counts: UpdateJsonCounts
+  native?: UpdateJsonNative
 }
 
 export interface UpdateErrorDocument {
@@ -157,14 +173,31 @@ export function buildUpdateJson(input: {
   plan: readonly UpdatePlanRow[]
   mode: UpdateMode
   applied: boolean
+  native?: NativeInstallOutcome | undefined
 }): UpdateDocument {
   const facets = input.plan.map((row) => facetEntry(row, input.mode))
+  const native = input.native
   return {
     schemaVersion: UPDATE_JSON_SCHEMA_VERSION,
     ok: true,
     applied: input.applied,
     facets,
     counts: countOutcomes(facets),
+    ...(native
+      ? {
+          native: {
+            registered: native.registered.map((entry) => ({ ...entry })),
+            retired: native.retired.map((entry) => ({ ...entry })),
+            pending: native.pending.map((entry) => ({
+              facet: entry.facet,
+              adapter: entry.adapter,
+              version: entry.version,
+              reason: entry.reason,
+              retained: entry.retained,
+            })),
+          },
+        }
+      : {}),
   }
 }
 
