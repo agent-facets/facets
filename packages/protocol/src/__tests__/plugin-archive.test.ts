@@ -249,6 +249,7 @@ describe('plugin archive 0.3', () => {
       const result = await verify(buildCurrentArchive(inner).outerBytes)
       if (!result.ok) throw new Error(`${declared}: ${JSON.stringify(result.failure)}`)
       expect(result.data.archiveVersion).toBe(0.2)
+      if (result.data.archiveVersion !== 0.2) expect.unreachable()
       const kinds = Object.fromEntries(result.data.entries.map((e) => [e.path, e.kind]))
       expect(kinds[declared]).toBe('archive-only')
     }
