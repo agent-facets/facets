@@ -1,11 +1,27 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { NativePluginTarget, PlanNativeRegistrationRequest } from '@agent-facets/adapter'
 import { commitPlannedAction } from '@agent-facets/adapter-test-kit'
+import * as tomlPatch from '@decimalturn/toml-patch'
 import { parse as parseToml } from 'smol-toml'
 import adapter from '../index.ts'
+
+// Pass-through unless a test sets `inertPatch`: then the patcher ignores edits, so the
+// rendered text cannot match the intended document and the semantic guard must refuse.
+let inertPatch = false
+const realParseDocument = tomlPatch.parseDocument
+mock.module('@decimalturn/toml-patch', () => ({
+  ...tomlPatch,
+  parseDocument: (text: string) => {
+    const document = realParseDocument(text)
+    if (!inertPatch) return document
+    return new Proxy(document, {
+      get: (target, key) => (key === 'patch' ? () => undefined : Reflect.get(target, key, target)),
+    })
+  },
+}))
 
 /*
  * Contract (Codex native registration)
@@ -252,6 +268,38 @@ describe('last-client retirement', () => {
     commitPlannedAction(retire.action)
     expect(configText()).toContain('# keep me')
     expect(config()).toEqual({ model: 'x', marketplaces: {}, plugins: { 'other@elsewhere': { enabled: true } } })
+  })
+
+  test('E1 retiring from implicit parent tables leaves both tables present and empty', async () => {
+    put(
+      CONFIG,
+      `[marketplaces."${MARKET}"]\nsource_type = "local"\nsource = "${market}"\n\n[plugins."${key('tool')}"]\nenabled = true\n`,
+    )
+    const retire = await plugins?.planRegistration(request({ desiredPlugins: [], previousPlugins: [OLD] }))
+    if (!retire?.ok || retire.action.kind !== 'mutate') throw new Error(`expected mutate: ${JSON.stringify(retire)}`)
+    commitPlannedAction(retire.action)
+    expect(config()).toEqual({ marketplaces: {}, plugins: {} })
+  })
+
+  test('R1 the semantic guard refuses a patch whose render is not the intended document', async () => {
+    put(CONFIG, '# keep me\nmodel = "x"\n\n[marketplaces]\n\n[plugins]\n[plugins."other@elsewhere"]\nenabled = true\n')
+    await applied(request())
+    const before = snapshot()
+    inertPatch = true
+    try {
+      const retire = await plugins?.planRegistration(request({ desiredPlugins: [], previousPlugins: [OLD] }))
+      expect(retire).toEqual({
+        ok: false,
+        failure: {
+          code: 'unsupported-object',
+          path: join(root, CONFIG),
+          detail: 'configuration edit did not produce the intended plugin entries',
+        },
+      })
+    } finally {
+      inertPatch = false
+    }
+    expect(snapshot()).toBe(before)
   })
 })
 
