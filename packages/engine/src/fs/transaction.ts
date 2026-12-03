@@ -484,7 +484,8 @@ export class FileTransaction {
 
     // Replacement preserves the replaced file's permissions; a new file takes
     // whatever the process default produces, discovered rather than assumed.
-    const mode = before.kind === 'regular-file' ? before.mode : null
+    // A declared mode wins over both.
+    const mode = mutation.mode ?? (before.kind === 'regular-file' ? before.mode : null)
     const staged = this.stage(mutation.path, mutation.contents, mode)
     if (!staged.ok) return { ok: false, failure: { kind: 'operation', failure: staged.failure } }
 

@@ -36,6 +36,9 @@ export type RegularFileState = Extract<FileState, { kind: 'regular-file' }>
 /** The `absent` arm, for callers that have already excluded presence. */
 export type AbsentFileState = Extract<FileState, { kind: 'absent' }>
 
+/** The only permission sets a write may declare. */
+export type NativeFileMode = 0o644 | 0o755
+
 /**
  * One intended change to one path.
  *
@@ -49,9 +52,12 @@ export type AbsentFileState = Extract<FileState, { kind: 'absent' }>
  * it. It is what lets a user-scope asset legitimately write outside the
  * project tree without the transaction having to trust a bare absolute path.
  *
- * A `write` carries no mode: the transaction preserves the replaced file's
- * permissions, and a newly created file takes the process default. A planner
- * that could name a mode could contradict the state it claims to have read.
+ * A `write` may declare a `mode` of exactly `0o644` or `0o755` (a native
+ * file that must be executable). Omitting it keeps the ordinary behavior: the
+ * transaction preserves the replaced file's permissions, and a newly created
+ * file takes the process default. Declaring a mode only grants the permission
+ * bit; authorization to do so belongs to the caller, and nothing here ever
+ * executes the file.
  *
  * A `delete` narrows `expected` to `regular-file`, so "delete a path I
  * observed as absent" — a no-op that would otherwise need a runtime guard —
@@ -64,6 +70,7 @@ export type FileMutation =
       readonly boundary: string
       readonly expected: FileState
       readonly contents: Uint8Array
+      readonly mode?: NativeFileMode
     }
   | {
       readonly kind: 'delete'
@@ -119,12 +126,15 @@ export function fileStatesEqual(a: FileState, b: FileState): boolean {
 /**
  * Whether a mutation would change nothing.
  *
- * Only a `write` can be a no-op — a `delete` cannot, by construction. A no-op
+ * Only a `write` can be a no-op — a `delete` cannot, by construction. A write
+ * that declares a mode is a no-op only when bytes and mode both already match. A no-op
  * must never reach the filesystem: rewriting identical bytes changes the
  * modification time and wakes every tool watching that file, and journaling it
  * would claim a transition this run never made.
  */
 export function isNoOpMutation(mutation: FileMutation): boolean {
   if (mutation.kind === 'delete') return false
-  return mutation.expected.kind === 'regular-file' && bytesEqual(mutation.expected.contents, mutation.contents)
+  if (mutation.expected.kind !== 'regular-file') return false
+  if (mutation.mode !== undefined && mutation.mode !== mutation.expected.mode) return false
+  return bytesEqual(mutation.expected.contents, mutation.contents)
 }
