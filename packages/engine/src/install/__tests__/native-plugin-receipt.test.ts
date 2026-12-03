@@ -103,8 +103,8 @@ describe('native plugin receipt', () => {
   })
 
   test('R1 a mismatched checkout is unusable and denies cleanup', () => {
-    const text = encodeNativeReceipt(receipt())
-    const load = parseNativeReceipt(text, join(root, 'other'))
+    expect(new FileTransaction(nodeFsSyscalls).apply(batch(receipt())).ok).toBe(true)
+    const load = loadNativeReceipt(nativeReceiptPath(receipts, checkout), join(root, 'other'))
     expect(load.kind).toBe('unusable')
     expect(authorizeNativeCleanup(load, 'a1', 'p1').allowed).toBe(false)
   })

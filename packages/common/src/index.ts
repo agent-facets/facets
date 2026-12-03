@@ -20,6 +20,7 @@ export type {
   FileMutation,
   FileMutationAction,
   FileState,
+  NativeFileMode,
   RegularFileState,
 } from './file-mutation.ts'
 export {
