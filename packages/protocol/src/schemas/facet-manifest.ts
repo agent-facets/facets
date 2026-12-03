@@ -43,7 +43,7 @@ const CommandDescriptor = type({
 /**
  * Native plugin payload for one adapter. Paths are relative to the implicit
  * `plugins/<adapter>/`; `executables` must be an exact subset of `files`
- * (enforced by the archive-plan narrow below).
+ * (enforced in `planArchiveEntries`, error `plugin-executable-not-file`).
  */
 const PluginDescriptor = type({
   files: 'string[]',

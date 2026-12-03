@@ -192,9 +192,14 @@ describe('plugin archive 0.3', () => {
     const { assembleOuterTar, assembleTar, collectArchiveEntries, computeAssetHashes, INNER_ARCHIVE_NAME } =
       await import('@agent-facets/protocol')
     const { gz } = await import('./archive-helpers.ts')
-    const json = JSON.stringify({ name: 'l', version: '1.0.0', agents: { a: { description: 'd' } }, plugins: PLUGINS })
+    const json = JSON.stringify({
+      name: 'legacy-facet',
+      version: '1.0.0',
+      agents: { a: { description: 'd' } },
+      plugins: PLUGINS,
+    })
     const entries = collectArchiveEntries(
-      { name: 'l', version: '1.0.0', agents: { a: { description: 'd', prompt: '# a' } } },
+      { name: 'legacy-facet', version: '1.0.0', agents: { a: { description: 'd', prompt: '# a' } } },
       json,
     )
     const tar = assembleTar(entries)
@@ -206,6 +211,8 @@ describe('plugin archive 0.3', () => {
     })
     const result = await verify(assembleOuterTar(bm, gz(tar)))
     expect(result.ok).toBe(false)
+    if (result.ok) expect.unreachable()
+    expect(String(result.failure.errors[0]?.message)).toContain('without a "plugins" declaration')
   })
 
   test('I1: loose formats are unchanged', async () => {
