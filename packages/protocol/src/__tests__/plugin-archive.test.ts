@@ -63,6 +63,7 @@ describe('plugin archive 0.3', () => {
     const result = await verify(buildNative().outerBytes)
     if (!result.ok) throw new Error(JSON.stringify(result.failure))
     expect(result.data.archiveVersion).toBe(NATIVE_FACET_ARCHIVE_VERSION)
+    if (result.data.archiveVersion !== NATIVE_FACET_ARCHIVE_VERSION) throw new Error('expected a native 0.3 archive')
     const kinds = Object.fromEntries(result.data.entries.map((e) => [e.path, e.kind]))
     expect(kinds).toEqual({
       'facet.json': 'manifest',
@@ -212,6 +213,7 @@ describe('plugin archive 0.3', () => {
     const result = await verify(assembleOuterTar(bm, gz(tar)))
     expect(result.ok).toBe(false)
     if (result.ok) expect.unreachable()
+    if (result.failure.code !== 'validation') throw new Error(`expected validation failure, got ${result.failure.code}`)
     expect(String(result.failure.errors[0]?.message)).toContain('without a "plugins" declaration')
   })
 

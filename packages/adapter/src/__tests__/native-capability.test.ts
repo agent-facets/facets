@@ -42,7 +42,26 @@ function loose(): AdapterDefinition {
 }
 
 const enc = (t: string) => new TextEncoder().encode(t)
-const file = (name: string) => `${root}/.host/${name}.json`
+const file = (projectRoot: string, name: string) => `${projectRoot}/.host/${name}.json`
+const writeOf = (
+  projectRoot: string,
+  name: string,
+  previous: NativePluginTarget | undefined,
+  next: NativePluginTarget,
+): FileMutation => ({
+  kind: 'write',
+  path: file(projectRoot, name),
+  boundary: projectRoot,
+  expected: previous ? regularFile(enc(previous.path), 0o644) : { kind: 'absent' },
+  contents: enc(next.path),
+  mode: 0o644,
+})
+const deleteOf = (projectRoot: string, name: string, previous: NativePluginTarget): FileMutation => ({
+  kind: 'delete',
+  path: file(projectRoot, name),
+  boundary: projectRoot,
+  expected: regularFile(enc(previous.path), 0o644),
+})
 const t = (name: string, path: string): NativePluginTarget => ({ name, path })
 
 /** Collapse `.`/`..`/empty segments; null when the path is relative or climbs above its root. */
@@ -58,6 +77,12 @@ function segments(path: string): string[] | null {
     out.push(seg)
   }
   return out
+}
+
+/** Canonical absolute form of a path, or null when it is relative or climbs above its root. */
+function normalize(path: string): string | null {
+  const segs = segments(path)
+  return segs ? `/${segs.join('/')}` : null
 }
 
 /** True when `path` is strictly inside `rootPath`, compared by whole normalized segments. */
@@ -92,6 +117,9 @@ const stub: NativeCapability = {
       if (p.path.startsWith('/') || p.path.split('/').includes('..'))
         return { ok: false, failure: { code: 'invalid-plugin-path', name: p.name, path: p.path } }
     }
+    // The normalized project root is the single source of every mutation path and boundary.
+    const projectRoot = normalize(request.projectRoot)
+    if (projectRoot === null) return { ok: false, failure: { code: 'outside-project', path: request.projectRoot } }
     const desired = new Map(request.desiredPlugins.map((p) => [p.name, p]))
     const previous = new Map(request.previousPlugins.map((p) => [p.name, p]))
     const mutations: FileMutation[] = []
@@ -100,8 +128,8 @@ const stub: NativeCapability = {
       if (prev?.path === d.path) continue
       mutations.push({
         kind: 'write',
-        path: file(name),
-        boundary: root,
+        path: file(projectRoot, name),
+        boundary: projectRoot,
         expected: prev ? regularFile(enc(prev.path), 0o644) : { kind: 'absent' },
         contents: enc(d.path),
         mode: 0o644,
@@ -110,7 +138,12 @@ const stub: NativeCapability = {
     // GUARD previous-only removal (owned keys only; foreign keys never appear)
     for (const [name, prev] of previous) {
       if (desired.has(name)) continue
-      mutations.push({ kind: 'delete', path: file(name), boundary: root, expected: regularFile(enc(prev.path), 0o644) })
+      mutations.push({
+        kind: 'delete',
+        path: file(projectRoot, name),
+        boundary: projectRoot,
+        expected: regularFile(enc(prev.path), 0o644),
+      })
     }
     const [first, ...rest] = mutations
     if (!first) return { ok: true, action: { kind: 'unchanged' } }
@@ -161,19 +194,15 @@ describe('native capability', () => {
 
   test('E3: two content-addressed desired paths yield project-bounded transitions', async () => {
     const ms = mutations(await plan({ desiredPlugins: [A1, B1] }))
-    expect(ms.map((m) => m.path)).toEqual([file('a'), file('b')])
-    expect(ms.map((m) => m.kind === 'write' && new TextDecoder().decode(m.contents))).toEqual([A1.path, B1.path])
-    for (const m of ms) expect(m.boundary).toBe(root)
-    for (const m of ms) expect(m.path.startsWith(`${root}/`)).toBe(true)
+    expect(ms).toEqual([writeOf(root, 'a', undefined, A1), writeOf(root, 'b', undefined, B1)])
+    for (const m of ms) expect(contains(m.boundary, m.path)).toBe(true)
   })
 
   test('E5: same name at a new path is one write replacement; identical state is unchanged', async () => {
     const ms = mutations(await plan({ desiredPlugins: [A2], previousPlugins: [A1] }))
     expect(ms).toHaveLength(1)
     const m = ms[0]
-    if (m?.kind !== 'write') throw new Error('expected write')
-    expect(m.expected).toEqual(regularFile(enc(A1.path), 0o644))
-    expect(new TextDecoder().decode(m.contents)).toBe(A2.path)
+    expect(m).toEqual(writeOf(root, 'a', A1, A2))
     const same = await plan({ desiredPlugins: [A1], previousPlugins: [A1] })
     expect(same).toEqual({ ok: true, action: { kind: 'unchanged' } })
   })
@@ -181,22 +210,24 @@ describe('native capability', () => {
   test('E6: previous-only target is removed, even with empty desired', async () => {
     const ms = mutations(await plan({ desiredPlugins: [], previousPlugins: [A1] }))
     expect(ms).toHaveLength(1)
-    expect(ms[0]?.path).toBe(file('a'))
-    expect(ms[0]?.kind).toBe('delete')
-    expect(ms[0]?.expected).toEqual(regularFile(enc(A1.path), 0o644))
+    expect(ms).toEqual([deleteOf(root, 'a', A1)])
   })
 
   test('E7: foreign keys get no mutation; empty request is unchanged', async () => {
     const ms = mutations(await plan({ desiredPlugins: [B1], previousPlugins: [A1] }))
-    expect(ms.map((m) => m.path).sort()).toEqual([file('a'), file('b')])
-    expect(ms.map((m) => m.path)).not.toContain(file('foreign'))
+    expect(ms).toEqual([writeOf(root, 'b', undefined, B1), deleteOf(root, 'a', A1)])
+    expect(ms.map((m) => m.path)).not.toContain(file(root, 'foreign'))
     expect(await plan({})).toEqual({ ok: true, action: { kind: 'unchanged' } })
   })
 
   test('E8: previousMarketplaceRoot is never a mutation target', async () => {
     const prev = `${root}/.old-mkt`
     const ms = mutations(await plan({ desiredPlugins: [A1], previousMarketplaceRoot: prev }))
-    for (const m of ms) expect(m.path.startsWith(prev)).toBe(false)
+    expect(ms).toEqual([writeOf(root, 'a', undefined, A1)])
+    for (const m of ms) {
+      expect(m.path).not.toBe(prev)
+      expect(contains(prev, m.path)).toBe(false)
+    }
   })
 
   test('E9/E4: unsafe plugin paths are structured failures, not thrown', async () => {
@@ -225,6 +256,35 @@ describe('native capability', () => {
     expect((await plan({ marketplaceRoot: '/proj/./a/../.mkt' })).ok).toBe(true)
     expect(contains('/proj', '/proj-evil/x')).toBe(false)
     expect(contains('/proj', '/proj/x')).toBe(true)
+  })
+
+  test('E14: a second request root yields only normalized, contained mutations with its exact boundary', async () => {
+    const second = '/work/second'
+    const roots = ['/work/second', '/work/./other/../second/', '//work//second']
+    for (const projectRoot of roots) {
+      const ms = mutations(
+        await plan({
+          projectRoot,
+          marketplaceRoot: `${second}/.mkt`,
+          desiredPlugins: [A2, B1],
+          previousPlugins: [A1, t('c', 'plugins/c-4444')],
+        }),
+      )
+      expect(ms).toEqual([
+        writeOf(second, 'a', A1, A2),
+        writeOf(second, 'b', undefined, B1),
+        deleteOf(second, 'c', t('c', 'plugins/c-4444')),
+      ])
+      for (const m of ms) {
+        expect(m.boundary).toBe(second)
+        expect(normalize(m.path)).toBe(m.path)
+        expect(contains(m.boundary, m.path)).toBe(true)
+        expect(contains(root, m.path)).toBe(false)
+      }
+    }
+    // A sibling that only shares a textual prefix with the second root is not contained.
+    expect(contains(second, '/work/second-evil/.host/a.json')).toBe(false)
+    expect(contains(second, `${root}/.host/a.json`)).toBe(false)
   })
 
   test('E11: readManifest without files returns a complete ValidationError', () => {
