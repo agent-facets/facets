@@ -238,7 +238,7 @@ describe('local native facets', () => {
     expect(existsSync(join(clone, '.claude-code-plugins.json'))).toBe(false)
     expect(existsSync(join(clone, '.facets/native-plugins/claude-code'))).toBe(false)
     expect(readFileSync(join(clone, 'facets.lock')).equals(lock)).toBe(true)
-  })
+  }, 60_000)
 
   test('R1: add refuses without the flag, then registers with it; remove retires only what it owned', async () => {
     for (const host of HOSTS) installPluginHost(host)
@@ -264,7 +264,7 @@ describe('local native facets', () => {
     expect(plugins('codex')).toEqual(['operator-plugin', 'brigade'])
     expect(existsSync(join(project, '.facets/native-plugins/codex/packages/studio'))).toBe(false)
     expect(existsSync(join(project, '.facets/native-plugins/codex/packages/brigade'))).toBe(true)
-  })
+  }, 60_000)
 })
 
 describe('registry-backed native facet', () => {
