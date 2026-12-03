@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { type FileMutation, regularFile } from '@agent-facets/common'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type FileMutation, type FileMutationAction, regularFile, type ValidationError } from '@agent-facets/common'
 import { ADAPTER_API_VERSION } from '../api-version.ts'
 import { defineAdapter } from '../define-adapter.ts'
 import type {
@@ -22,7 +25,12 @@ import type {
  * E9  a plugin path that is absolute or escapes the package root is a structured failure.
  * E10 a marketplaceRoot outside the project is a structured failure.
  * E4  planRegistration returns a structured failure rather than throwing.
- * I1  planning does not write: the stub is pure and the returned action is data only.
+ * E11 readManifest with no files returns a complete ValidationError (path, message, expected, actual).
+ * E12 a mutate action is a nonempty tuple; zero mutations is { kind: 'unchanged' }.
+ * E13 containment compares normalized path segments, so a textually prefixed sibling or a dot-dot escape is refused.
+ * I1  planning performs no I/O of its own: a real directory tree is byte-identical after planning.
+ *     (The stub has no fs access; this guards the contract shape. The real adapter's tests must
+ *     enforce actual project containment and foreign/unowned key protection.)
  */
 
 const root = '/proj'
@@ -40,16 +48,47 @@ const enc = (t: string) => new TextEncoder().encode(t)
 const file = (name: string) => `${root}/.host/${name}.json`
 const t = (name: string, path: string): NativePluginTarget => ({ name, path })
 
+/** Collapse `.`/`..`/empty segments; null when the path is relative or climbs above its root. */
+function segments(path: string): string[] | null {
+  if (!path.startsWith('/')) return null
+  const out: string[] = []
+  for (const seg of path.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') {
+      if (out.pop() === undefined) return null
+      continue
+    }
+    out.push(seg)
+  }
+  return out
+}
+
+/** True when `path` is strictly inside `rootPath`, compared by whole normalized segments. */
+function contains(rootPath: string, path: string): boolean {
+  const r = segments(rootPath)
+  const p = segments(path)
+  if (!r || !p || p.length <= r.length) return false
+  return r.every((seg, i) => p[i] === seg)
+}
+
 const stub: NativeCapability = {
   readManifest(files) {
     const f = files[0]
-    if (!f) return { ok: false, errors: [{ path: 'files', message: 'no manifest' }] as never }
+    if (!f) {
+      const error: ValidationError = {
+        path: 'files',
+        message: 'no manifest',
+        expected: 'at least one manifest file',
+        actual: 'none',
+      }
+      return { ok: false, errors: [error] }
+    }
     const parsed = JSON.parse(new TextDecoder().decode(f.contents)) as { name: string; version: string }
     return { ok: true, data: { identity: parsed.name, version: parsed.version } }
   },
   async planRegistration(request: PlanNativeRegistrationRequest) {
     // GUARD outside-project
-    if (!request.marketplaceRoot.startsWith(`${root}/`))
+    if (!contains(request.projectRoot, request.marketplaceRoot))
       return { ok: false, failure: { code: 'outside-project', path: request.marketplaceRoot } }
     // GUARD invalid-path
     for (const p of [...request.desiredPlugins, ...request.previousPlugins]) {
@@ -76,8 +115,10 @@ const stub: NativeCapability = {
       if (desired.has(name)) continue
       mutations.push({ kind: 'delete', path: file(name), boundary: root, expected: regularFile(enc(prev.path), 0o644) })
     }
-    if (mutations.length === 0) return { ok: true, action: { kind: 'unchanged' } }
-    return { ok: true, action: { kind: 'mutate', mutations } as never }
+    const [first, ...rest] = mutations
+    if (!first) return { ok: true, action: { kind: 'unchanged' } }
+    const action: FileMutationAction = { kind: 'mutate', mutations: [first, ...rest] }
+    return { ok: true, action }
   },
 }
 
@@ -175,6 +216,60 @@ describe('native capability', () => {
       ok: false,
       failure: { code: 'outside-project', path: '/elsewhere/mkt' },
     })
+  })
+
+  test('E13: prefix-shaped and dot-dot escapes are refused; real children are accepted', async () => {
+    for (const bad of ['/proj-evil/mkt', '/proj/../proj-evil/mkt', '/proj', '/proj/../etc']) {
+      expect(await plan({ marketplaceRoot: bad })).toEqual({
+        ok: false,
+        failure: { code: 'outside-project', path: bad },
+      })
+    }
+    expect((await plan({ marketplaceRoot: '/proj/./a/../.mkt' })).ok).toBe(true)
+    expect(contains('/proj', '/proj-evil/x')).toBe(false)
+    expect(contains('/proj', '/proj/x')).toBe(true)
+  })
+
+  test('E11: readManifest without files returns a complete ValidationError', () => {
+    const r = stub.readManifest([])
+    expect(r).toEqual({
+      ok: false,
+      errors: [{ path: 'files', message: 'no manifest', expected: 'at least one manifest file', actual: 'none' }],
+    })
+  })
+
+  test('E12: mutate is a nonempty tuple and zero mutations is unchanged', async () => {
+    const r = await plan({ desiredPlugins: [A1, B1] })
+    if (!r.ok || r.action.kind !== 'mutate') throw new Error('expected mutate')
+    const [first, ...rest] = r.action.mutations
+    expect(first.kind).toBe('write')
+    expect(rest).toHaveLength(1)
+    for (const m of r.action.mutations) expect(Object.keys(m).sort()).toContain('boundary')
+    expect(await plan({ desiredPlugins: [A1], previousPlugins: [A1] })).toEqual({
+      ok: true,
+      action: { kind: 'unchanged' },
+    })
+  })
+
+  test('I1: planning against a real directory leaves the tree untouched', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-plan-'))
+    try {
+      mkdirSync(join(dir, '.mkt'))
+      writeFileSync(join(dir, '.mkt', 'keep.txt'), 'x')
+      const snap = () => JSON.stringify(readdirSync(dir, { recursive: true }).sort())
+      const before = snap()
+      const adapter = defineAdapter({ ...loose(), plugins: stub })
+      await adapter.plugins?.planRegistration({
+        ...base,
+        projectRoot: dir,
+        marketplaceRoot: join(dir, '.mkt'),
+        desiredPlugins: [A1],
+        previousPlugins: [B1],
+      })
+      expect(snap()).toBe(before)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test('R1: incomplete plugins is rejected, both sides of the boundary', () => {
