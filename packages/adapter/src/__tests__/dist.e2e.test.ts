@@ -26,27 +26,82 @@ import { declarationReferences, runtimeModuleSpecifiers } from '../../../adapter
 
 const DIST_DIR = join(import.meta.dir, '../../dist')
 
-test('published declarations reach nothing but the sibling entries', async () => {
-  const declarations = await Bun.file(join(DIST_DIR, 'index.d.mts')).text()
-  const texts = declarationReferences(declarations).map((reference) => reference.text)
-  expect(texts.toSorted()).toEqual(['./api-version.mjs', './terminal.mjs'])
+const ENTRIES = ['index', 'api-version', 'plugin-registration', 'terminal']
+
+async function emitted(suffix: string): Promise<string[]> {
+  const names: string[] = []
+  for await (const name of new Bun.Glob(`*${suffix}`).scan({ cwd: DIST_DIR })) names.push(name)
+  return names.toSorted()
+}
+
+test('every published entry emits both a bundle and a declaration', async () => {
+  const javascript = await emitted('.mjs')
+  const declarations = await emitted('.d.mts')
+  for (const entry of ENTRIES) {
+    expect(javascript).toContain(`${entry}.mjs`)
+    expect(declarations).toContain(`${entry}.d.mts`)
+  }
 })
 
-test('published JavaScript pulls in no workspace or validator runtime', async () => {
-  const bundle = await Bun.file(join(DIST_DIR, 'index.mjs')).text()
-  const external = runtimeModuleSpecifiers(bundle).filter((specifier) => !specifier.startsWith('.'))
-  // `yaml` is the SDK's one declared runtime dependency; node builtins are
-  // always fair game. Anything else means a workspace package or one of its
-  // dependencies escaped bundling.
-  const unexpected = external.filter((specifier) => specifier !== 'yaml' && !specifier.startsWith('node:'))
-  expect(unexpected).toEqual([])
+test('published declarations reach only emitted sibling declarations', async () => {
+  // The declaration bundler shares types across entries in hashed chunks, so
+  // names are not fixed. What is fixed: every reference is a relative import
+  // whose `.mjs` specifier has a real `.d.mts` sibling — nothing external.
+  const declarations = new Set(await emitted('.d.mts'))
+  expect(declarations.size).toBeGreaterThanOrEqual(ENTRIES.length)
+  for (const name of declarations) {
+    const text = await Bun.file(join(DIST_DIR, name)).text()
+    for (const reference of declarationReferences(text)) {
+      expect({ name, kind: reference.kind }).toEqual({ name, kind: 'import' })
+      expect(reference.text.startsWith('./')).toBe(true)
+      expect(reference.text.endsWith('.mjs')).toBe(true)
+      const sibling = `${reference.text.slice(2, -'.mjs'.length)}.d.mts`
+      expect({ name, sibling, exists: declarations.has(sibling) }).toEqual({ name, sibling, exists: true })
+    }
+  }
+})
+
+test('published JavaScript closes over its own chunks with no workspace or validator runtime', async () => {
+  const bundles = new Set(await emitted('.mjs'))
+  expect(bundles.size).toBeGreaterThanOrEqual(ENTRIES.length)
+  for (const name of bundles) {
+    const source = await Bun.file(join(DIST_DIR, name)).text()
+    for (const specifier of runtimeModuleSpecifiers(source)) {
+      if (specifier.startsWith('.')) {
+        // A relative import must land on an emitted sibling.
+        expect({ name, specifier, exists: bundles.has(specifier.replace(/^\.\//, '')) }).toEqual({
+          name,
+          specifier,
+          exists: true,
+        })
+      } else {
+        // `yaml` is the SDK's one declared runtime dependency; node builtins
+        // are always fair game. Anything else means a workspace package or one
+        // of its dependencies escaped bundling.
+        expect({ name, specifier, allowed: specifier === 'yaml' || specifier.startsWith('node:') }).toEqual({
+          name,
+          specifier,
+          allowed: true,
+        })
+      }
+    }
+  }
 })
 
 test('the api-version entry stays dependency-free', async () => {
   // Release tooling imports this entry by relative path with no node_modules
-  // resolution available, so it must not reach for anything.
+  // resolution available, so it must not reach for anything. Its declarations
+  // may share a hashed sibling chunk with the main entry, but that chunk must
+  // itself reach nothing, and the runtime entry reaches nothing at all.
   const declarations = await Bun.file(join(DIST_DIR, 'api-version.d.mts')).text()
-  expect(declarationReferences(declarations)).toEqual([])
+  const chunks = declarationReferences(declarations).map((reference) => reference.text)
+  for (const chunk of chunks) {
+    expect(chunk).toMatch(/^\.\/api-version(-[\w-]+)?\.mjs$/)
+    const chunkText = await Bun.file(join(DIST_DIR, `${chunk.slice(2, -'.mjs'.length)}.d.mts`)).text()
+    expect(declarationReferences(chunkText)).toEqual([])
+  }
+  const bundle = await Bun.file(join(DIST_DIR, 'api-version.mjs')).text()
+  expect(runtimeModuleSpecifiers(bundle)).toEqual([])
 })
 
 test('the terminal entry stays dependency-free', async () => {
