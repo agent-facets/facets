@@ -1,7 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { type FileMutation, type FileMutationAction, regularFile, type ValidationError } from '@agent-facets/common'
 import { ADAPTER_API_VERSION } from '../api-version.ts'
 import { defineAdapter } from '../define-adapter.ts'
@@ -28,9 +25,9 @@ import type {
  * E11 readManifest with no files returns a complete ValidationError (path, message, expected, actual).
  * E12 a mutate action is a nonempty tuple; zero mutations is { kind: 'unchanged' }.
  * E13 containment compares normalized path segments, so a textually prefixed sibling or a dot-dot escape is refused.
- * I1  planning performs no I/O of its own: a real directory tree is byte-identical after planning.
- *     (The stub has no fs access; this guards the contract shape. The real adapter's tests must
- *     enforce actual project containment and foreign/unowned key protection.)
+ * I1  planning does not mutate its request (deep-frozen input) and is deterministic across calls.
+ *     The stub has no fs access, so no I/O claim is made here; the real adapter's tests must
+ *     enforce actual project containment and foreign/unowned key protection.
  */
 
 const root = '/proj'
@@ -251,25 +248,19 @@ describe('native capability', () => {
     })
   })
 
-  test('I1: planning against a real directory leaves the tree untouched', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'native-plan-'))
-    try {
-      mkdirSync(join(dir, '.mkt'))
-      writeFileSync(join(dir, '.mkt', 'keep.txt'), 'x')
-      const snap = () => JSON.stringify(readdirSync(dir, { recursive: true }).sort())
-      const before = snap()
-      const adapter = defineAdapter({ ...loose(), plugins: stub })
-      await adapter.plugins?.planRegistration({
-        ...base,
-        projectRoot: dir,
-        marketplaceRoot: join(dir, '.mkt'),
-        desiredPlugins: [A1],
-        previousPlugins: [B1],
-      })
-      expect(snap()).toBe(before)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
+  test('I1: planning does not mutate a deep-frozen request and is deterministic', async () => {
+    const req = {
+      ...base,
+      desiredPlugins: Object.freeze([Object.freeze({ ...A2 })]),
+      previousPlugins: Object.freeze([Object.freeze({ ...A1 }), Object.freeze({ ...B1 })]),
     }
+    Object.freeze(req)
+    const before = JSON.stringify(req)
+    const first = await stub.planRegistration(req)
+    const second = await stub.planRegistration(req)
+    expect(first.ok && first.action.kind).toBe('mutate')
+    expect(second).toEqual(first)
+    expect(JSON.stringify(req)).toBe(before)
   })
 
   test('R1: incomplete plugins is rejected, both sides of the boundary', () => {
