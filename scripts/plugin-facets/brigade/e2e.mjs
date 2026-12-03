@@ -1,25 +1,35 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { base as pinned } from './source.mjs'
 
 const folder = dirname(fileURLToPath(import.meta.url))
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
     history: { type: 'string' },
+    revision: { type: 'string' },
     'no-op': { type: 'boolean' },
     'claude-plugin': { type: 'string' },
     'codex-plugin': { type: 'string' },
   },
 })
-if (positionals.length !== 1 || !!values['claude-plugin'] !== !!values['codex-plugin']) {
-  throw new Error('Supply the pinned Brigade checkout and either both installed plugin roots or neither.')
+if (
+  positionals.length !== 1 ||
+  !!values['claude-plugin'] !== !!values['codex-plugin'] ||
+  !/^[0-9a-f]{40}$/.test(values.revision ?? '')
+) {
+  throw new Error(
+    'Supply the Brigade candidate checkout, --revision <full 40-hex candidate SHA>, and either both installed plugin roots or neither.',
+  )
 }
+const revision = values.revision
 const source = await realpath(positionals[0])
 const history = await realpath(values.history || source)
 const fixture = values['no-op']
@@ -89,60 +99,123 @@ Everything else.
 `
 }
 
-// E1 negative controls: the packer must refuse a wrong release and a modified tracked input.
+const gitIn = (dir, ...args) => run('git', ['-C', dir, ...args])
+const packArgs = (src, rev, out) => [
+  join(folder, 'package.mjs'),
+  '--source',
+  src,
+  '--revision',
+  rev,
+  '--out',
+  join(scratch, out),
+]
+
+// Negative controls: the packer must refuse every source that is not the exact clean candidate.
 async function packagerRefusals() {
   const clone = join(scratch, 'refusal-source')
   run('git', ['clone', '-q', '--no-tags', '--', source, clone])
-  const pack = (out) =>
-    spawnSync(process.execPath, [join(folder, 'package.mjs'), '--source', clone, '--out', join(scratch, out)], {
-      encoding: 'utf8',
-      env,
-    })
-  const inClone = (...args) => run('git', ['-C', clone, ...args])
-  inClone('checkout', '-q', '--detach', 'HEAD')
-  // A clone has no release tag, so the pinned tag check refuses it before anything is copied.
-  const untagged = pack('refused-untagged')
-  assert.notEqual(untagged.status, 0)
-  assert.match(untagged.stderr, /does not resolve to the pinned commit|Needed a single revision/)
-  inClone('tag', 'v0.56.2', 'HEAD')
-  const base = inClone('rev-parse', 'HEAD')
-  // A modified tracked release file.
+  gitIn(clone, 'checkout', '-q', '--detach', revision)
+  const refuse = (name, pattern, src = clone, rev = revision) => {
+    const result = spawnSync(process.execPath, packArgs(src, rev, `refused-${name}`), { encoding: 'utf8', env })
+    assert.notEqual(result.status, 0, `${name} was accepted`)
+    assert.match(result.stderr, pattern, name)
+    assert.equal(existsSync(join(scratch, `refused-${name}`)), false, `${name} left output`)
+  }
+  refuse('missing-tag', /tag v0\.56\.2 is missing or does not resolve/)
+  gitIn(clone, 'tag', pinned.tag, revision)
+  refuse('moved-tag', /tag v0\.56\.2 is missing or does not resolve/)
+  gitIn(clone, 'tag', '-f', pinned.tag, pinned.commit)
+  const parent = gitIn(clone, 'rev-parse', `${revision}^`)
+  refuse('wrong-head', /HEAD does not resolve to the requested candidate/, clone, parent)
+  refuse('short-revision', /full 40-hex/, clone, revision.slice(0, 12))
   await writeFile(join(clone, 'README.md'), 'modified\n', { flag: 'a' })
-  const modified = pack('refused-modified')
-  assert.notEqual(modified.status, 0)
-  assert.match(modified.stderr, /modified release files/)
-  inClone('checkout', '-q', '--', 'README.md')
-  // A different commit with the same manifest version.
-  inClone(
+  refuse('dirty', /modified tracked files/)
+  gitIn(clone, 'checkout', '-q', '--', 'README.md')
+  // Unpacked source: the same files without Git metadata.
+  const unpacked = join(scratch, 'unpacked-source')
+  await mkdir(unpacked)
+  execFileSync('sh', ['-c', 'git -C "$1" archive HEAD | tar -x -C "$2"', 'sh', clone, unpacked], { env })
+  refuse('unpacked', /not a Git checkout|top of its own Git checkout/, unpacked)
+  // Stock v0.56.2 has no Busser items-only support.
+  gitIn(clone, 'checkout', '-q', '--detach', pinned.commit)
+  refuse('stock-base', /Stock Brigade v0\.56\.2 has no Busser items-only support/, clone, pinned.commit)
+  // A commit that is not a descendant of the base, even with a matching HEAD.
+  const orphan = gitIn(
+    clone,
     '-c',
     'user.name=fixture',
     '-c',
     'user.email=f@example.invalid',
-    '-c',
-    'commit.gpgsign=false',
-    'commit',
-    '-q',
-    '--allow-empty',
+    'commit-tree',
+    '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
     '-m',
-    'other',
+    'orphan',
   )
-  assert.notEqual(inClone('rev-parse', 'HEAD'), base)
-  const wrongCommit = pack('refused-commit')
-  assert.notEqual(wrongCommit.status, 0)
-  assert.match(wrongCommit.stderr, /does not resolve to the pinned commit/)
-  // A different release version.
-  inClone('reset', '-q', '--hard', base)
-  const manifestPath = join(clone, '.claude-plugin', 'plugin.json')
-  const manifestText = await readFile(manifestPath, 'utf8')
-  await writeFile(manifestPath, manifestText.replace('0.56.2', '0.56.1'))
-  const wrongRelease = pack('refused-version')
-  assert.notEqual(wrongRelease.status, 0)
-  assert.match(wrongRelease.stderr, /Expected Brigade 0\.56\.2/)
+  gitIn(clone, 'checkout', '-q', '--detach', orphan)
+  refuse('not-descendant', /not a descendant/, clone, orphan)
+  // The removed option stays removed.
+  const testCopy = spawnSync(process.execPath, [...packArgs(clone, revision, 'refused-test-copy'), '--test-copy'], {
+    encoding: 'utf8',
+    env,
+  })
+  assert.notEqual(testCopy.status, 0)
+  assert.match(testCopy.stderr, /test-copy/)
+  // A replacement object must not change the packaged bytes.
+  gitIn(clone, 'checkout', '-q', '--detach', revision)
+  const decoy = run('git', ['-C', clone, 'hash-object', '-w', '--stdin'], {
+    input: 'decoy\n',
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  gitIn(clone, 'replace', gitIn(clone, 'rev-parse', `${revision}:scripts/brigade-busser`), decoy)
+  run(process.execPath, packArgs(clone, revision, 'replaced'))
+  const original = execFileSync('git', [
+    '--no-replace-objects',
+    '-C',
+    source,
+    'cat-file',
+    'blob',
+    `${revision}:scripts/brigade-busser`,
+  ])
+  assert.ok(original.equals(await readFile(join(scratch, 'replaced', 'plugins', 'codex', 'scripts', 'brigade-busser'))))
   await rm(clone, { recursive: true, force: true })
 }
 
+// Installed bytes and modes must equal the candidate's Git objects; only the Claude manifest differs.
+async function assertCandidateBytes(directory, adapter) {
+  const entries = execFileSync(
+    'git',
+    ['--no-replace-objects', '-C', source, 'ls-tree', '-r', '-z', '--full-tree', revision],
+    { encoding: 'utf8' },
+  )
+    .split('\0')
+    .filter(Boolean)
+  let compared = 0
+  for (const entry of entries) {
+    const tab = entry.indexOf('\t')
+    const [mode, , oid] = entry.slice(0, tab).split(' ')
+    const path = entry.slice(tab + 1)
+    const target = join(directory, path)
+    if (!existsSync(target)) continue // not part of the packaged runtime set
+    const expected = execFileSync('git', ['--no-replace-objects', '-C', source, 'cat-file', 'blob', oid], {
+      maxBuffer: 1 << 28,
+    })
+    if (path === '.claude-plugin/plugin.json') {
+      const upstream = JSON.parse(expected.toString('utf8'))
+      delete upstream.experimental?.evals
+      assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), upstream, `${adapter} manifest`)
+    } else assert.ok(expected.equals(await readFile(target)), `${adapter} ${path} bytes differ from ${oid}`)
+    assert.equal(Boolean((await stat(target)).mode & 0o111), mode === '100755', `${adapter} ${path} mode`)
+    compared++
+  }
+  for (const path of ['scripts/brigade-busser', 'workflows/src/brigade-execute.js', 'workflows/brigade-execute.js']) {
+    assert.ok(existsSync(join(directory, path)), `${adapter} lacks ${path}`)
+  }
+  assert.ok(compared > 100, `${adapter} compared only ${compared} files`)
+}
+
 try {
-  if (!values['claude-plugin']) run(process.execPath, [join(folder, 'package.mjs'), '--source', source, '--out', built])
+  if (!values['claude-plugin'])
+    run(process.execPath, [join(folder, 'package.mjs'), '--source', source, '--revision', revision, '--out', built])
   if (!values['claude-plugin'] && !values['no-op']) await packagerRefusals()
   const claude = await realpath(values['claude-plugin'] || join(built, 'plugins', 'claude-code'))
   const codex = await realpath(values['codex-plugin'] || join(built, 'plugins', 'codex'))
@@ -155,27 +228,31 @@ try {
     assert.equal(metadata.version, '0.56.2')
     assert.equal(metadata.experimental?.evals, undefined)
     const provenance = JSON.parse(await readFile(join(directory, 'BRIGADE-PROVENANCE.json'), 'utf8'))
-    assert.equal(provenance.version, '0.56.2')
-    assert.equal(provenance.tag, 'v0.56.2')
-    assert.equal(provenance.commit, '994e29458445392d38f85a6ecb8700bc3c40f548')
-    assert.match(provenance.upstreamBusser, /rejects --items-only/)
-    assert.notEqual(
-      provenance.derivative.upstreamSha256['scripts/brigade-busser'],
-      provenance.derivative.derivedSha256['scripts/brigade-busser'],
-    )
-    const busser = await readFile(join(directory, 'scripts', 'brigade-busser'))
-    assert.equal(
-      createHash('sha256').update(busser).digest('hex'),
-      provenance.derivative.derivedSha256['scripts/brigade-busser'],
-    )
-    if (!values['claude-plugin']) {
-      // Unmodified tagged bytes: the upstream digest must equal the tag's blob.
-      const upstream = execFileSync('git', ['-C', source, 'show', 'HEAD:scripts/brigade-busser'])
+    assert.equal(provenance.version, metadata.version)
+    assert.equal(provenance.candidate.revision, revision)
+    assert.deepEqual(provenance.base, { tag: pinned.tag, commit: pinned.commit })
+    for (const [path, record] of Object.entries(provenance.upstreamBlobs)) {
+      const blob = execFileSync('git', ['--no-replace-objects', '-C', source, 'rev-parse', `${revision}:${path}`], {
+        encoding: 'utf8',
+      }).trim()
+      assert.equal(record.gitBlob, blob)
       assert.equal(
-        createHash('sha256').update(upstream).digest('hex'),
-        provenance.derivative.upstreamSha256['scripts/brigade-busser'],
+        createHash('sha256')
+          .update(await readFile(join(directory, path)))
+          .digest('hex'),
+        record.sha256,
       )
     }
+    for (const [path, sha] of Object.entries(provenance.nativeSha256)) {
+      assert.equal(
+        createHash('sha256')
+          .update(await readFile(join(directory, path)))
+          .digest('hex'),
+        sha,
+        path,
+      )
+    }
+    await assertCandidateBytes(directory, provenance.adapter)
   }
   const cli = (plugin, name, ...args) => run(join(plugin, 'scripts', `brigade-${name}`), args, { cwd: repo })
   const coord = (plugin, ...args) => JSON.parse(cli(plugin, 'coord', ...args))
@@ -319,9 +396,21 @@ ${packet('beta')}
   } finally {
     coord(claude, 'release', 'local-proof', lease.owner)
   }
+  // No automatic cleanup ran before the final selected wave: the landed Alpha item is still there.
+  const alphaBranch = 'wip/native-proof/alpha'
+  const alphaTree = join(worktreeRoot, 'native-proof--alpha')
+  if (!git('branch', '--list', alphaBranch)) {
+    // The original steward already removed its item: add the same harmless landed Alpha remnant.
+    git('worktree', 'add', '-q', '-b', alphaBranch, alphaTree, fixture.alpha.commit || base)
+  }
+  assert.ok(git('branch', '--list', alphaBranch))
+  // A manual preview on the unfinished dish may propose the already landed Alpha item; it only previews.
   const unfinished = JSON.parse(cli(claude, 'busser', '--dish', 'local-proof', '--items-only', '--json'))
-  assert.equal(unfinished.dishes[0].finished, false)
-  assert.deepEqual(unfinished.dishes[0].would_remove, [])
+  assert.deepEqual(unfinished.dishes[0].would_remove.map((row) => [row.kind, row.branch]).sort(), [
+    ['branch', alphaBranch],
+    ['worktree', alphaBranch],
+  ])
+  assert.ok(git('branch', '--list', alphaBranch))
   const alphaPlanRow = (await readFile(planPath, 'utf8')).split('\n').find((line) => line.includes('slug: alpha'))
   const alphaReport = await readFile(join(reportDir, 'alpha-cook.md'), 'utf8')
   const alphaVerdict = await readFile(join(reportDir, 'alpha-verdict.md'), 'utf8')
@@ -363,7 +452,11 @@ ${packet('beta')}
   const cleanup = (await readdir(reportDir)).filter((name) => name.startsWith('cleanup-'))
   assert.equal(cleanup.length, 1)
   cli(codex, 'validate', '--json', join(reportDir, cleanup[0]))
-  assert.match(await readFile(join(reportDir, cleanup[0]), 'utf8'), /removed: .*refs\/heads\/wip\/native-proof\/beta/)
+  const receipt = await readFile(join(reportDir, cleanup[0]), 'utf8')
+  assert.match(receipt, /removed: .*refs\/heads\/wip\/native-proof\/beta/)
+  assert.match(receipt, /removed: .*refs\/heads\/wip\/native-proof\/alpha/)
+  // Alpha's durable evidence is untouched by the final cleanup.
+  assert.ok(existsSync(join(reportDir, 'alpha-cook.md')))
   assert.doesNotMatch(git('worktree', 'list'), /native-proof--/)
   assert.equal(
     await readFile(join(dish, 'scratch', 'note.txt'), 'utf8'),

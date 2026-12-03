@@ -230,7 +230,8 @@ fails if either changes.
 
 ```sh
 bun scripts/plugin-facets/e2e.mjs \
-  --brigade /path/to/brigade-v0.56.2 \
+  --brigade /path/to/brigade-candidate-checkout \
+  --brigade-revision <full 40-hex candidate SHA> \
   --brigade-history /path/to/full-brigade-clone \
   --studio /path/to/facet-studio
 ```
@@ -248,6 +249,11 @@ It covers:
   provider, unique marker), MCP Apps resource metadata and text fallback, and the
   packaged AG-UI, A2UI and AXI fixtures.
 - Codex plugin discovery and a bundled helper run through `codex app-server`.
+
+`--brigade` is a checkout of the upstream Brigade candidate and `--brigade-revision` is its full
+immutable revision (the packer checks it against HEAD, the `v0.56.2` base tag and descendant
+ancestry). Brigade here is that pinned local candidate, not the official stock release; stock
+v0.56.2 is refused. The scripted resume is not an authenticated run.
 
 The evidence directory (printed first, with `EVIDENCE.md` and the retained command
 logs) is outside the repository. The loopback provider and scripted Brigade workers

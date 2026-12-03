@@ -1,49 +1,13 @@
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { access, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { adaptRelease } from './adapt-release.mjs'
+import { base, busserPath, claudeManifestPath, executeScripts, selectUpstream } from './source.mjs'
 
-const pin = {
-  version: '0.56.2',
-  tag: 'v0.56.2',
-  commit: '994e29458445392d38f85a6ecb8700bc3c40f548',
-  url: 'https://github.com/jimador/brigade',
-}
-const claudeManifestPath = '.claude-plugin/plugin.json'
-const included = [
-  claudeManifestPath,
-  'CONNECTORS.md',
-  'LICENSE',
-  'README.md',
-  'agents',
-  'commands',
-  'config',
-  'docs',
-  'hooks',
-  'monitors',
-  'output-styles',
-  'schemas',
-  'scripts',
-  'settings.json',
-  'skills',
-  'types',
-  'workflows',
-]
-const adapted = [
-  '.claude-plugin/plugin.json',
-  'scripts/brigade-busser',
-  'workflows/src/brigade-execute.js',
-  'workflows/brigade-execute.js',
-]
 const toolDir = dirname(fileURLToPath(import.meta.url))
-
-function git(source, args) {
-  return execFileSync('git', ['-C', source, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-}
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 async function filesUnder(root, entry = '') {
   const files = []
@@ -56,83 +20,39 @@ async function filesUnder(root, entry = '') {
   return files.sort()
 }
 
-async function copy(root, source, relative) {
+async function put(root, relative, bytes, mode = 0o644) {
   const target = join(root, relative)
   await mkdir(dirname(target), { recursive: true })
-  await copyFile(join(source, relative), target)
+  await writeFile(target, bytes)
+  await chmod(target, mode)
 }
 
-const sha256 = async (path) =>
-  createHash('sha256')
-    .update(await readFile(path))
-    .digest('hex')
+const json = (document) => `${JSON.stringify(document, null, 2)}\n`
 
-async function hashes(root) {
-  return Object.fromEntries(await Promise.all(adapted.map(async (file) => [file, await sha256(join(root, file))])))
-}
-
-async function writeJson(target, document) {
-  await writeFile(target, `${JSON.stringify(document, null, 2)}\n`)
-}
-
-async function collectSource(source, testCopy) {
-  const manifest = JSON.parse(await readFile(join(source, claudeManifestPath), 'utf8'))
-  if (manifest.name !== 'brigade' || manifest.version !== pin.version) {
-    throw new Error(`Expected Brigade ${pin.version}`)
-  }
-  if (!testCopy) {
-    for (const ref of ['HEAD', `refs/tags/${pin.tag}^{commit}`]) {
-      if (git(source, ['rev-parse', '--verify', ref]).trim() !== pin.commit) {
-        throw new Error(`Brigade ${ref} does not resolve to the pinned commit`)
-      }
-    }
-    const changes = git(source, ['diff', 'HEAD', '--name-only', '--', ...included])
-    if (changes.trim()) throw new Error('The Brigade checkout has modified release files')
-    const tree = git(source, ['ls-tree', '-r', '-z', pin.commit, '--', ...included])
-    return tree
-      .split('\0')
-      .filter(Boolean)
-      .map((entry) => {
-        const [metadata, ...name] = entry.split('\t')
-        if (!/^100(644|755) blob /.test(metadata)) throw new Error(`Unsupported pinned asset ${entry}`)
-        return name.join('\t')
-      })
-  }
-  const files = []
-  for (const relative of included) {
-    const path = join(source, relative)
-    if ((await stat(path)).isDirectory()) files.push(...(await filesUnder(source, relative)))
-    else files.push(relative)
-  }
-  return files
-}
-
-async function codexSkills(root) {
-  const commandDir = join(root, 'commands')
-  const former = await readdir(commandDir)
-  for (const file of former.sort()) {
-    if (!file.endsWith('.md')) continue
-    const command = basename(file, '.md')
+// Generated Codex skills: relative path -> text. Command descriptions come from the candidate's blobs.
+function codexSkills(upstream) {
+  const out = new Map()
+  const yaml = 'policy:\n  allow_implicit_invocation: false\n'
+  for (const { path } of upstream.files) {
+    const match = /^commands\/([^/]+)\.md$/.exec(path)
+    if (!match) continue
+    const command = match[1]
     const name = `brigade-${command}`
-    const target = join(root, 'skills', name)
-    const raw = await readFile(join(commandDir, file), 'utf8')
+    const raw = upstream.read(path).toString('utf8')
     const description = /^description:\s*(.*)$/m.exec(raw)?.[1] || `Run Brigade ${command}`
-    await mkdir(join(target, 'agents'), { recursive: true })
-    await writeFile(join(target, 'agents', 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n')
     const invocation =
       command === 'busser'
         ? 'Run the shared brigade-busser dry run in the canonical repo and show what it would remove. Apply only after the operator approves the saved dry-run rows, then validate the cleanup report.'
-        : `Read ../../commands/${file}. Resolve paths relative to the plugin root (two directories above this skill). Translate Claude Bash preludes to explicit shell calls using the plugin scripts. Treat the text after the skill name as the arguments. Preserve the original approval boundaries.`
-    await writeFile(
-      join(target, 'SKILL.md'),
+        : `Read ../../commands/${match[1]}.md. Resolve paths relative to the plugin root (two directories above this skill). Translate Claude Bash preludes to explicit shell calls using the plugin scripts. Treat the text after the skill name as the arguments. Preserve the original approval boundaries.`
+    out.set(`skills/${name}/agents/openai.yaml`, yaml)
+    out.set(
+      `skills/${name}/SKILL.md`,
       `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${invocation}\n`,
     )
   }
-  const resume = join(root, 'skills', 'brigade-resume')
-  await mkdir(join(resume, 'agents'), { recursive: true })
-  await writeFile(join(resume, 'agents', 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n')
-  await writeFile(
-    join(resume, 'SKILL.md'),
+  out.set('skills/brigade-resume/agents/openai.yaml', yaml)
+  out.set(
+    'skills/brigade-resume/SKILL.md',
     `---
 name: brigade-resume
 description: Resume a Brigade dish from its validated on-disk plan in the current checkout.
@@ -147,6 +67,10 @@ approved wave. The bridge owns the Codex lease and releases it when the wave end
 exit and ledger into the next checkpoint, preserving durable attempt and approval records.
 `,
   )
+  for (const path of out.keys()) {
+    if (upstream.byPath.has(path)) throw new Error(`Generated Codex skill collides with upstream ${path}`)
+  }
+  return out
 }
 
 async function inventory(variant, adapter) {
@@ -161,8 +85,8 @@ async function inventory(variant, adapter) {
   return { files, executables }
 }
 
-async function buildFacet(source, out, testCopy) {
-  const files = await collectSource(source, testCopy)
+async function buildFacet(sourceInput, revision, out) {
+  const upstream = await selectUpstream(sourceInput, revision)
   const existing = await access(out, constants.F_OK).then(
     () => true,
     () => false,
@@ -174,62 +98,71 @@ async function buildFacet(source, out, testCopy) {
   try {
     const manifest = {
       name: 'brigade',
-      version: pin.version,
+      version: base.version,
       description: 'Brigade board-driven delivery workflows',
       plugins: {},
     }
-    const baseProvenance = {
-      ...pin,
-      sourceVerification: testCopy ? 'unverified-test-copy' : 'pinned-clean-git-checkout',
-      upstreamBusser: 'rejects --items-only at this release',
-      changes: [
-        'Bound automatic Busser to approved done item resources in the delivery history',
-        'Add explicit Codex command skills and a structured workflow bridge',
-        'Omit experimental Claude evals whose paths exceed the Facets archive limit',
-      ],
-    }
+    const claudeManifest = JSON.parse(upstream.read(claudeManifestPath).toString('utf8'))
+    delete claudeManifest.experimental?.evals
+    const claudeManifestBytes = Buffer.from(json(claudeManifest))
+    const bridge = await readFile(join(toolDir, 'workflow.mjs'))
+    const skills = codexSkills(upstream)
+    const oid = (path) => upstream.byPath.get(path).oid
     for (const adapter of ['claude-code', 'codex']) {
       const variant = join(stage, 'plugins', adapter)
-      for (const file of files) await copy(variant, source, file)
-      const upstream = await hashes(variant)
-      if ((await readFile(join(variant, 'scripts', 'brigade-busser'), 'utf8')).includes('--items-only')) {
-        throw new Error(`Brigade ${pin.tag} Busser already accepts --items-only; drop the derivative`)
+      for (const file of upstream.files) {
+        // Raw blob bytes and the declared mode; only the Claude manifest is rewritten.
+        const bytes = file.path === claudeManifestPath ? claudeManifestBytes : upstream.read(file.path)
+        await put(variant, file.path, bytes, file.mode)
       }
-      const nativeManifest = join(variant, claudeManifestPath)
-      const claudeManifest = JSON.parse(await readFile(nativeManifest, 'utf8'))
-      delete claudeManifest.experimental?.evals
-      await writeJson(nativeManifest, claudeManifest)
-      await adaptRelease(variant)
+      const native = { [claudeManifestPath]: digest(claudeManifestBytes) }
       if (adapter === 'codex') {
-        await writeJson(join(variant, 'plugin.json'), {
-          $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
-          name: 'brigade',
-          version: pin.version,
-          description: manifest.description,
-        })
-        await mkdir(join(variant, 'codex'), { recursive: true })
-        await copyFile(join(toolDir, 'workflow.mjs'), join(variant, 'codex', 'workflow.mjs'))
-        await codexSkills(variant)
+        const codexManifest = Buffer.from(
+          json({
+            $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+            name: 'brigade',
+            version: base.version,
+            description: manifest.description,
+          }),
+        )
+        await put(variant, 'plugin.json', codexManifest)
+        await put(variant, 'codex/workflow.mjs', bridge)
+        native['plugin.json'] = digest(codexManifest)
+        native['codex/workflow.mjs'] = digest(bridge)
+        for (const [path, text] of [...skills].sort(([left], [right]) => left.localeCompare(right))) {
+          await put(variant, path, text)
+          native[path] = digest(text)
+        }
       }
-      // Reproducible derivative: the upstream hashes of the touched files, the digest of the
-      // transformation code, and the resulting hashes. Re-running the packer on the tagged
-      // source must reproduce every digest.
+      const upstreamBlobs = {}
+      for (const path of [busserPath, ...executeScripts]) {
+        upstreamBlobs[path] = { gitBlob: oid(path), sha256: digest(upstream.read(path)) }
+        const installed = digest(await readFile(join(variant, path)))
+        if (installed !== upstreamBlobs[path].sha256) throw new Error(`${path} is not byte-identical to the candidate`)
+      }
       const provenance = {
-        ...baseProvenance,
-        derivative: {
-          adapter: adapter,
-          upstreamSha256: upstream,
-          transformSha256: {
-            'adapt-release.mjs': await sha256(join(toolDir, 'adapt-release.mjs')),
-            'package.mjs': await sha256(join(toolDir, 'package.mjs')),
-          },
-          derivedSha256: await hashes(variant),
+        name: 'brigade',
+        version: base.version,
+        url: base.url,
+        sourceVerification: 'immutable-candidate-git-objects',
+        candidate: { revision: upstream.revision },
+        base: { tag: base.tag, commit: base.commit },
+        adapter,
+        upstreamBlobs,
+        changes: [
+          'Omit experimental Claude evals whose paths exceed the Facets archive limit',
+          'Add an Agent Plugins manifest, explicit command skills and a structured workflow bridge (Codex only)',
+        ],
+        nativeSha256: native,
+        transformSha256: {
+          'package.mjs': digest(await readFile(join(toolDir, 'package.mjs'))),
+          'source.mjs': digest(await readFile(join(toolDir, 'source.mjs'))),
         },
       }
-      await writeJson(join(variant, 'BRIGADE-PROVENANCE.json'), provenance)
+      await put(variant, 'BRIGADE-PROVENANCE.json', json(provenance))
       manifest.plugins[adapter] = await inventory(variant, adapter)
     }
-    await writeJson(join(stage, 'facet.json'), manifest)
+    await put(stage, 'facet.json', json(manifest))
     await rename(stage, out)
   } catch (error) {
     await rm(stage, { recursive: true, force: true })
@@ -240,11 +173,13 @@ async function buildFacet(source, out, testCopy) {
 const { values } = parseArgs({
   options: {
     source: { type: 'string' },
+    revision: { type: 'string' },
     out: { type: 'string' },
-    'test-copy': { type: 'boolean' },
   },
 })
-if (!values.source || !values.out) {
-  throw new Error(`Usage: node package.mjs --source <Brigade ${pin.tag} checkout> --out <new directory> [--test-copy]`)
+if (!values.source || !values.out || !values.revision) {
+  throw new Error(
+    'Usage: node package.mjs --source <Brigade checkout> --revision <full candidate SHA> --out <new directory>',
+  )
 }
-await buildFacet(await realpath(values.source), resolve(values.out), values['test-copy'] === true)
+await buildFacet(values.source, values.revision, resolve(values.out))

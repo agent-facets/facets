@@ -28,13 +28,14 @@ const { values } = parseArgs({
   options: {
     brigade: { type: 'string' },
     'brigade-history': { type: 'string' },
+    'brigade-revision': { type: 'string' },
     studio: { type: 'string' },
   },
 })
 
-if (!values.brigade || !values.studio) {
+if (!values.brigade || !values.studio || !/^[0-9a-f]{40}$/.test(values['brigade-revision'] ?? '')) {
   console.error(
-    'Usage: bun scripts/plugin-facets/e2e.mjs --brigade <pinned checkout> --studio <checkout or built plugin> [--brigade-history <full clone>]',
+    'Usage: bun scripts/plugin-facets/e2e.mjs --brigade <candidate checkout> --brigade-revision <full candidate SHA> --studio <checkout or built plugin> [--brigade-history <full clone>]',
   )
   process.exit(2)
 }
@@ -113,9 +114,21 @@ for (const adapter of ['claude-code', 'codex']) {
 const brigade = join(vendor, 'brigade')
 const studio = join(vendor, 'studio')
 const protocols = join(vendor, 'protocols')
-run('node', [join(scripts, 'brigade/package.mjs'), '--source', resolve(values.brigade), '--out', brigade], {
-  log: 'package-brigade',
-})
+run(
+  'node',
+  [
+    join(scripts, 'brigade/package.mjs'),
+    '--source',
+    resolve(values.brigade),
+    '--revision',
+    values['brigade-revision'],
+    '--out',
+    brigade,
+  ],
+  {
+    log: 'package-brigade',
+  },
+)
 await stageFacetStudio(resolve(values.studio), studio)
 await stageProtocolFixture(protocols)
 const facetNames = [brigade, studio, protocols].map((path) => json(join(path, 'facet.json')).name)
@@ -222,6 +235,8 @@ const smoke = run(
   [
     join(scripts, 'brigade/e2e.mjs'),
     resolve(values.brigade),
+    '--revision',
+    values['brigade-revision'],
     '--history',
     resolve(values['brigade-history'] ?? values.brigade),
     '--claude-plugin',

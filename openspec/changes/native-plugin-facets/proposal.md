@@ -16,7 +16,7 @@ A facet can carry skills, commands, agents and MCP servers, but not a plugin a h
 ## Non-goals
 
 - No five-host parity claim. Claude Code and Codex have the capability; OpenCode does not.
-- No claim about stock public Brigade. The packaged Brigade 0.56.2 source still needs its separately reviewed local Busser fix.
+- No claim about stock public Brigade. The packaged Brigade is a pinned local upstream candidate (a signed descendant of v0.56.2 that carries the reviewed Busser cleanup), not the official stock release; stock v0.56.2 has no `--items-only` support and the packer refuses it.
 - No user-scope native plugins. Planning refuses any scope except `project`.
 - No execution of plugin payloads by Facets, ever, at install, info or cat time.
 
