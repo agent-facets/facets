@@ -167,3 +167,12 @@ test('I2 the scripted driver route precedes the Codex launch and the legacy sand
   expect(source).not.toContain("'workspace-write'")
   expect(source).toContain("'--ignore-user-config'")
 })
+
+test('E7 shell environment points TMPDIR and zsh TMPPREFIX into the private scratch tmp, worker env too', async () => {
+  const args = await codexPermissionArgs(options())
+  const policy = args.find((arg) => arg.startsWith('shell_environment_policy.set='))
+  expect(policy).toContain(`TMPDIR=${JSON.stringify(join(scratch, 'tmp'))}`)
+  expect(policy).toContain(`TMPPREFIX=${JSON.stringify(join(scratch, 'tmp', 'zsh-'))}`)
+  const source = readFileSync(new URL('./workflow.mjs', import.meta.url), 'utf8')
+  expect(source).toContain("TMPPREFIX: join(scratch, 'tmp', 'zsh-')")
+})

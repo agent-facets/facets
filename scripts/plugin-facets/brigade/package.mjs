@@ -61,9 +61,34 @@ description: Resume a Brigade dish from its validated on-disk plan in the curren
 Read the installed ../../skills/brigade/COORDINATION.md and ../../skills/brigade/EXECUTE.md.
 Require an explicitly approved plan and canonical checkout. Use the bundled Brigade helpers from
 ../../scripts and the workflow bridge ../../codex/workflow.mjs. Do not claim, push, or approve
-on the user's behalf. Start it with: node <plugin-root>/codex/workflow.mjs execute <input.json>.
-The input names repoRoot, dishDir, the validated Plan-derived workflow args, and the remaining
-approved wave. The bridge owns the Codex lease and releases it when the wave ends. Carry its
+on the user's behalf. Prepare an input.json from this template, replacing every angle-bracket
+placeholder (repoRoot is the canonical checkout, dish the dish slug, wave the remaining todo items
+of the next wave, and each model a live Codex model name; approved stays true only after the
+operator approved the plan), then start it with: node <plugin-root>/codex/workflow.mjs execute <input.json>.
+
+\`\`\`json
+{
+  "repoRoot": "<repoRoot>",
+  "dish": "<dish-slug>",
+  "approved": true,
+  "wave": ["<remaining-item>"],
+  "busser": true,
+  "models": {
+    "steward-create": "<codex-model>",
+    "commit": "<codex-model>",
+    "cook": "<codex-model>",
+    "inspect": "<codex-model>",
+    "probe": "<codex-model>",
+    "steward-land": "<codex-model>",
+    "busser": "<codex-model>",
+    "events": "<codex-model>"
+  }
+}
+\`\`\`
+
+The bridge derives every other workflow argument from the validated PLAN.md, so the input carries no
+dish directory or Plan-derived arguments. Busser runs only when the wave finishes the plan. The bridge
+owns the Codex lease and releases it when the wave ends. Carry its
 exit and ledger into the next checkpoint, preserving durable attempt and approval records.
 `,
   )

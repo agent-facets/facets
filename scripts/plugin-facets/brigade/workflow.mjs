@@ -90,7 +90,7 @@ export async function codexPermissionArgs({ repo, worktreeRoot, scratch, pluginR
     // does not enforce the empty domain allowlist or the socket allowlist. Added only with a signer grant.
     ...(network ? ['-c', 'features.network_proxy=true', '-c', `permissions.${name}.network=${network}`] : []),
     '-c',
-    `shell_environment_policy.set={TMPDIR=${JSON.stringify(join(scratch, 'tmp'))}}`,
+    `shell_environment_policy.set={TMPDIR=${JSON.stringify(join(scratch, 'tmp'))},TMPPREFIX=${JSON.stringify(join(scratch, 'tmp', 'zsh-'))}}`,
   ]
 }
 
@@ -407,7 +407,11 @@ export async function executeCheckpoint(input, agentDriver) {
         '-',
       ]
       await mkdir(join(scratch, 'tmp'), { recursive: true })
-      await subprocess('codex', workerArgs, repo, prompt, { ...env, TMPDIR: join(scratch, 'tmp') })
+      await subprocess('codex', workerArgs, repo, prompt, {
+        ...env,
+        TMPDIR: join(scratch, 'tmp'),
+        TMPPREFIX: join(scratch, 'tmp', 'zsh-'),
+      })
       if (label.startsWith('cook:')) workerModels[options.agentType] = model
       return cleanResult(options.schema, JSON.parse(await readFile(result, 'utf8')))
     }

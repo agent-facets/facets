@@ -415,10 +415,34 @@ ${packet('beta')}
   const alphaReport = await readFile(join(reportDir, 'alpha-cook.md'), 'utf8')
   const alphaVerdict = await readFile(join(reportDir, 'alpha-verdict.md'), 'utf8')
   const input = join(scratch, 'approved-wave.json')
-  await writeFile(
-    input,
-    JSON.stringify({ repoRoot: repo, dish: 'local-proof', approved: true, wave: ['beta'], busser: true }),
+  const skill = await readFile(join(codex, 'skills', 'brigade-resume', 'SKILL.md'), 'utf8')
+  assert.doesNotMatch(skill, /dishDir/)
+  const template = /```json\n([\s\S]*?)\n```/.exec(skill)?.[1]
+  assert.ok(template, 'installed brigade-resume skill carries a JSON input template')
+  const substitutions = {
+    '<repoRoot>': repo,
+    '<dish-slug>': 'local-proof',
+    '<remaining-item>': 'beta',
+    '<codex-model>': 'scripted-provider',
+  }
+  const filled = JSON.parse(template, (_key, value) =>
+    typeof value === 'string' ? (substitutions[value] ?? value) : value,
   )
+  assert.deepEqual(
+    { ...filled, models: undefined },
+    { repoRoot: repo, dish: 'local-proof', approved: true, wave: ['beta'], busser: true, models: undefined },
+  )
+  assert.deepEqual(Object.keys(filled.models).sort(), [
+    'busser',
+    'commit',
+    'cook',
+    'events',
+    'inspect',
+    'probe',
+    'steward-create',
+    'steward-land',
+  ])
+  await writeFile(input, JSON.stringify(filled))
   const bridge = join(codex, 'codex', 'workflow.mjs')
   const next = JSON.parse(run(process.execPath, [bridge, 'execute', input, '--agent-driver', driver]))
   assert.deepEqual(
