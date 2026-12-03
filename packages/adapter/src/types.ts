@@ -180,6 +180,58 @@ export interface AssetCapability {
   planRemoval(request: PlanAssetRemovalRequest): Promise<PlanAssetRemovalResult>
 }
 
+/** One manifest file handed to `readManifest`: a path relative to the package root and its exact bytes. */
+export interface NativeManifestFile {
+  readonly path: string
+  readonly contents: Uint8Array
+}
+
+/** Identity and version a host-native manifest declares, validated by the adapter. */
+export interface NativeManifestInfo {
+  readonly identity: string
+  readonly version: string
+}
+
+/**
+ * Request to plan registering native packages with the host.
+ *
+ * `projectRoot` is the only definition of "this project". `packageNames` are
+ * the planned native package names; the adapter decides how the host names,
+ * lists, and filters them. Marketplace text and filtering policy are
+ * host-specific and not defined by this contract.
+ */
+export interface PlanNativeRegistrationRequest {
+  readonly projectRoot: string
+  readonly scope: Scope
+  readonly packageNames: readonly string[]
+}
+
+/** Structured failure for native planning. Planning never touches disk beyond reads or starts the host. */
+export type NativePlanFailure =
+  | { readonly code: 'unsupported-scope'; readonly scope: Scope }
+  | { readonly code: 'unknown-package'; readonly name: string }
+  | { readonly code: 'io-failed'; readonly path: string; readonly message: string }
+  | { readonly code: 'unsupported-object'; readonly path: string; readonly detail: string }
+  | { readonly code: 'outside-project'; readonly path: string }
+
+export type PlanNativeRegistrationResult =
+  | { readonly ok: true; readonly action: FileMutationAction }
+  | { readonly ok: false; readonly failure: NativePlanFailure }
+
+/**
+ * Optional host capability: native facet planning.
+ *
+ * `readManifest` validates host manifest files and returns identity and
+ * version. `planRegistration` returns an exact, project-bounded
+ * `FileMutationAction` (every mutation targets a path inside `projectRoot`) or
+ * a structured failure. Neither may write, spawn the host, or otherwise mutate
+ * state; the caller executes the returned action and owns rollback.
+ */
+export interface NativeCapability {
+  readManifest(files: readonly NativeManifestFile[]): Validated<NativeManifestInfo>
+  planRegistration(request: PlanNativeRegistrationRequest): Promise<PlanNativeRegistrationResult>
+}
+
 /**
  * The full adapter contract. Returned by `defineAdapter()`.
  *
@@ -213,6 +265,12 @@ export interface Adapter {
    * when a project actually has servers.
    */
   readonly mcpServers: false | McpServerCapability
+
+  /**
+   * Optional native facet planning. Absent means the adapter is loose-only
+   * (for example first-party OpenCode); absence is not an error.
+   */
+  readonly plugins?: NativeCapability
 
   /**
    * Validate and enrich per-asset adapter metadata from a facet manifest.
