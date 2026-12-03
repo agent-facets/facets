@@ -1,11 +1,12 @@
-import type { SupportedLockfileFacet, VersionSpec } from '@agent-facets/protocol'
-import { cacheGet } from '../../cache/index.ts'
+import type { FacetManifest, SupportedLockfileFacet, VersionSpec } from '@agent-facets/protocol'
+import { cacheGet, evictCacheSlot, readCachedIntegrity } from '../../cache/index.ts'
 import { describeVersionSpec } from '../../registry/describe.ts'
 import { getRegistryBaseUrl } from '../../registry/index.ts'
 import type { RegistryMetadata } from '../../registry/types.ts'
 import type { Source } from '../../sources/facet/types.ts'
 import type { ConfirmingMiss, LockedMiss, MaterializeVersionInput } from '../materialize-version/index.ts'
 import { materializeVersion } from '../materialize-version/index.ts'
+import { type NativeVariants, readNativeVariants } from '../native-plugin-source.ts'
 import { parseLockedVersion } from '../parse-locked-version.ts'
 import type { OnLog, StageEvent } from '../types.ts'
 import { buildVerifiedAssetPlan, readSkillCompanionBytes } from '../verified-asset-plan.ts'
@@ -214,19 +215,61 @@ export async function resolveRegistryFacet(args: ResolveRegistryFacetArgs): Prom
   }
 
   // Finalize from the verified slot.
-  const content = await loadFacetContent(facetName, result.slotPath, onStage)
+  let slotPath = result.slotPath
+  let content = await loadFacetContent(facetName, slotPath, onStage)
   if (!content.ok) return content
+
+  // Native payloads are read from the audited slot against the sidecar's
+  // authenticated hashes; the extracted files' mode bits are never consulted.
+  // A slot that passed its audit but still yields no verified variant (for
+  // example a symlinked payload, which the audit's hashing follows) is not
+  // trusted: a cache hit evicts it and refetches once as a miss, and with the
+  // registry unreachable that is a REGISTRY_ERROR, never tampered bytes.
+  const readNative = (dir: string, manifest: FacetManifest) => {
+    const sidecar = readCachedIntegrity(dir)
+    return sidecar === null
+      ? ({
+          ok: false,
+          errors: [{ path: dir, message: 'cache sidecar is unreadable', expected: 'sidecar', actual: 'missing' }],
+        } as const)
+      : readNativeVariants(dir, manifest, { hashes: sidecar.assets })
+  }
+  let native = readNative(slotPath, content.manifest)
+  if (!native.ok && lookup.hit) {
+    onLog(
+      () =>
+        `[verbose]   cache slot for ${facetName}@${exactVersion} has no verifiable native payload; evicted, refetching`,
+    )
+    evictCacheSlot(slotPath)
+    const m = await ensureMeta()
+    if (!m.ok) {
+      return { ok: false, failure: { code: 'REGISTRY_ERROR', facet: facetName, error: m.error } }
+    }
+    const refetched = await materializeVersion(missInput(m.value))
+    if (!refetched.ok) {
+      return { ok: false, failure: chainFailureToRunInstall(facetName, refetched) }
+    }
+    slotPath = refetched.slotPath
+    const reloaded = await loadFacetContent(facetName, slotPath, onStage)
+    if (!reloaded.ok) return reloaded
+    content = reloaded
+    native = readNative(slotPath, reloaded.manifest)
+  }
+  if (!native.ok) {
+    return { ok: false, failure: { code: 'BUILD_FAILED', facet: facetName, errors: native.errors } }
+  }
+  const nativeVariants: NativeVariants = native.variants
 
   // Content is derived on every path, including frozen reproduction. The
   // chain has already proved the slot reproduces the locked integrity; the
   // plan and companion bytes read from it are what Apply installs and what
   // reconciliation checks, so withholding them under frozen mode would make
   // verification and bundle safety depend on the mode rather than the bytes.
-  const built = buildVerifiedAssetPlan(content.manifest, result.slotPath)
+  const built = buildVerifiedAssetPlan(content.manifest, slotPath)
   if (!built.ok) {
     return { ok: false, failure: { code: 'BUILD_FAILED', facet: facetName, errors: built.errors } }
   }
-  const companionBytes = readSkillCompanionBytes(built.plan, result.slotPath)
+  const companionBytes = readSkillCompanionBytes(built.plan, slotPath)
   if (!companionBytes.ok) {
     return { ok: false, failure: { code: 'BUILD_FAILED', facet: facetName, errors: companionBytes.errors } }
   }
@@ -250,6 +293,7 @@ export async function resolveRegistryFacet(args: ResolveRegistryFacetArgs): Prom
     ok: true,
     value: {
       ...identity,
+      native: nativeVariants,
       resolved: content.resolved,
       plan: built.plan,
       companionBytes: companionBytes.companions,

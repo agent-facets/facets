@@ -1,4 +1,5 @@
 import type { AuthoredServer, LockfileSource, ResolvedFacetManifest } from '@agent-facets/protocol'
+import type { NativeVariants } from '../native-plugin-source.ts'
 import type { RunInstallFailure } from '../types.ts'
 import type { SkillCompanionBytes, VerifiedAssetPlan } from '../verified-asset-plan.ts'
 
@@ -46,6 +47,13 @@ export interface ResolvedFacet {
    * this point has already reproduced the locked integrity.
    */
   servers: ReadonlyArray<AuthoredServer>
+  /**
+   * Verified native plugin payloads keyed by adapter: exact bytes and the
+   * declared 0o644/0o755 modes, byte-identical across local, git, cold
+   * registry and warm-cache resolution. Empty for a facet without `plugins`.
+   * Present on every path, like the other content fields.
+   */
+  native: NativeVariants
 }
 
 /**
