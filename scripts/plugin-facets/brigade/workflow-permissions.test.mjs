@@ -1,7 +1,8 @@
 // Contract for codexPermissionArgs(options) -> argv fragment for `codex exec`.
 // R1: repo, scratch and pluginRoot must be absolute; SSH_AUTH_SOCK, when set, must name an existing socket.
 // E1: write grants are exactly the repo, its resolved Git common directory (a linked checkout's .git is a file),
-//     the scratch directory and the configured worktree root; every other root is read-only.
+//     the scratch directory and the configured worktree root; the base is one explicit read-only root "/".
+// E4: the Codex auth file under HOME is denied ("none") even though the read-only base reaches it.
 // E2: the only network grant is the exact socket, in limited proxy mode; with no socket there is no network entry.
 // E3: values are TOML-quoted so spaces and quotes in absolute paths survive as single argv entries.
 // I1: no sandbox flag, unrestricted mode, wildcard socket or home/temp-root grant is ever emitted.
@@ -59,7 +60,8 @@ test('E1 grants write to repo, common dir, scratch and worktree root only', asyn
   const fs = profile(args)
   const writes = [...fs.matchAll(/"([^"]+)"="write"/g)].map((m) => m[1]).sort()
   expect(writes).toEqual([repo, join(repo, '.git'), scratch, join(base, 'trees')].sort())
-  expect(fs).toContain('":minimal"="read"')
+  expect(fs).toContain('"/"="read"')
+  expect(fs).not.toContain('"/"="write"')
 })
 
 test('E1 resolves the common directory of a linked checkout, not its .git file', async () => {
@@ -67,6 +69,13 @@ test('E1 resolves the common directory of a linked checkout, not its .git file',
   const writes = [...profile(args).matchAll(/"([^"]+)"="write"/g)].map((m) => m[1])
   expect(writes).toContain(join(repo, '.git'))
   expect(writes).not.toContain(join(linked, '.git'))
+})
+
+test('E4 denies the Codex auth file under HOME and grants no write under HOME', async () => {
+  const args = await codexPermissionArgs(options({ env: { PATH: '', SSH_AUTH_SOCK: sock, HOME: base } }))
+  const fs = profile(args)
+  expect(fs).toContain(`"${join(base, '.codex', 'auth.json')}"="none"`)
+  expect(fs).not.toContain(`"${base}"="write"`)
 })
 
 test('E2 and E3 permit only the exact socket and keep a path with spaces intact', async () => {
@@ -100,7 +109,7 @@ test('I1 never emits broad, unrestricted or home grants', async () => {
 test('I2 the scripted driver route precedes the Codex launch and the legacy sandbox flag is gone', () => {
   const source = readFileSync(new URL('./workflow.mjs', import.meta.url), 'utf8')
   expect(source.indexOf('if (agentDriver)')).toBeGreaterThan(0)
-  expect(source.indexOf('if (agentDriver)')).toBeLessThan(source.indexOf('codexPermissionArgs({ repo'))
+  expect(source.indexOf('if (agentDriver)')).toBeLessThan(source.indexOf('await codexPermissionArgs({ repo'))
   expect(source).not.toContain("'workspace-write'")
   expect(source).toContain("'--ignore-user-config'")
 })

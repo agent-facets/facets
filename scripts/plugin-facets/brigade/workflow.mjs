@@ -1,8 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
@@ -50,47 +49,16 @@ async function resolvePath(path) {
 
 // Named per-invocation Codex permission profile for one worker, passed as argv (no shell). It replaces the
 // fixed workspace-write sandbox, which cannot write the Git common directory of a linked checkout.
-export async function codexPermissionArgs({
-  repo,
-  worktreeRoot,
-  scratch,
-  pluginRoot,
-  env = process.env,
-  platform = process.platform,
-}) {
+// The base is one explicit read-only root: system libraries, the OpenSSL config, tools, the codex install and
+// Git config are all readable through it, so no per-platform or symlink-hop read discovery is needed. Writes are
+// limited to the narrow data roots listed below.
+export async function codexPermissionArgs({ repo, worktreeRoot, scratch, pluginRoot, env = process.env }) {
   for (const path of [repo, scratch, pluginRoot]) {
     if (!isAbsolute(path)) throw new Error(`Permission profile path must be absolute: ${path}`)
   }
   const commonDir = await realpath(resolve(repo, exec('git', ['-C', repo, 'rev-parse', '--git-common-dir'])))
   const write = new Set([repo, commonDir, scratch])
   if (worktreeRoot) write.add(await resolvePath(resolve(repo, worktreeRoot)))
-  const read = new Set([pluginRoot])
-  const codex = (env.PATH ?? '')
-    .split(delimiter)
-    .filter(isAbsolute)
-    .map((dir) => join(dir, 'codex'))
-    .find((path) => existsSync(path))
-  if (codex) {
-    // Codex re-executes itself inside its sandbox: allow the parent of every symlink on the way to the binary.
-    let hop = codex
-    for (let depth = 0; depth < 8; depth++) {
-      let prefix = '/'
-      for (const part of hop.split('/').filter(Boolean)) {
-        prefix = join(prefix, part)
-        if ((await lstat(prefix)).isSymbolicLink()) read.add(dirname(prefix))
-      }
-      const next = await readlink(hop).catch(() => null)
-      if (!next) break
-      hop = resolve(dirname(hop), next)
-    }
-    read.add(await realpath(codex))
-  }
-  if (platform === 'darwin' && existsSync('/Library/Developer')) read.add('/Library/Developer')
-  if (env.HOME) {
-    for (const path of [join(env.HOME, '.gitconfig'), join(env.HOME, '.config', 'git')]) {
-      if (existsSync(path)) read.add(path)
-    }
-  }
   const sock = env.SSH_AUTH_SOCK
   let network = ''
   if (sock) {
@@ -100,9 +68,11 @@ export async function codexPermissionArgs({
     // Proxy mode with no allowed domains: only this exact Unix socket is reachable.
     network = `{enabled=true,mode="limited",unix_sockets={${JSON.stringify(sock)}="allow"}}`
   }
+  // The read-only base also reaches the Codex home, which holds the private auth store: deny it explicitly.
+  const hidden = env.HOME ? [`${JSON.stringify(join(env.HOME, '.codex', 'auth.json'))}="none"`] : []
   const entries = [
-    '":minimal"="read"',
-    ...[...read].map((path) => `${JSON.stringify(path)}="read"`),
+    '"/"="read"',
+    ...hidden,
     ...[...write].map((path) => `${JSON.stringify(path)}="write"`),
   ]
   const name = 'brigade_worker'
