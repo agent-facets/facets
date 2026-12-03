@@ -86,7 +86,9 @@ export async function codexPermissionArgs({ repo, worktreeRoot, scratch, pluginR
     `default_permissions=${JSON.stringify(name)}`,
     '-c',
     `permissions.${name}.filesystem={${entries.join(',')}}`,
-    ...(network ? ['-c', `permissions.${name}.network=${network}`] : []),
+    // features.network_proxy=true is load-bearing: without it the named profile enables command networking but
+    // does not enforce the empty domain allowlist or the socket allowlist. Added only with a signer grant.
+    ...(network ? ['-c', 'features.network_proxy=true', '-c', `permissions.${name}.network=${network}`] : []),
     '-c',
     `shell_environment_policy.set={TMPDIR=${JSON.stringify(join(scratch, 'tmp'))}}`,
   ]

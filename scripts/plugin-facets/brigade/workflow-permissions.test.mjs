@@ -5,6 +5,8 @@
 // E4: the Codex auth file under HOME is denied ("none") even though the read-only base reaches it.
 // E5: the effective auth file under a custom CODEX_HOME (absolute, repo-relative, or a symlinked dir) is denied too.
 // E2: the only network grant is the exact socket, in limited proxy mode; with no socket there is no network entry.
+// E6: features.network_proxy=true is passed (once, before the network entry) iff a socket is granted; it makes the
+//     empty domain allowlist and socket allowlist enforced.
 // E3: values are TOML-quoted so spaces and quotes in absolute paths survive as single argv entries.
 // I1: no sandbox flag, unrestricted mode, wildcard socket or home/temp-root grant is ever emitted.
 // I2: the scripted agent-driver route stays ahead of the Codex launch.
@@ -118,6 +120,20 @@ test('E2 and E3 permit only the exact socket and keep a path with spaces intact'
   )
   expect(network).toContain('sock dir')
   expect(network).not.toContain('domains')
+})
+
+test('E6 network_proxy feature is enabled exactly when a socket is granted, before the network entry', async () => {
+  const args = await codexPermissionArgs(options())
+  const f = args.indexOf('features.network_proxy=true')
+  expect(f).toBeGreaterThan(0)
+  expect(args[f - 1]).toBe('-c')
+  expect(args.filter((a) => a === 'features.network_proxy=true')).toHaveLength(1)
+  expect(f).toBeLessThan(args.findIndex((a) => a.startsWith('permissions.brigade_worker.network=')))
+})
+
+test('E6 without a socket the network_proxy feature is absent', async () => {
+  const args = await codexPermissionArgs(options({ env: { PATH: '' } }))
+  expect(args.some((a) => a.includes('network_proxy'))).toBe(false)
 })
 
 test('E2 without a signing socket there is no network entry', async () => {
