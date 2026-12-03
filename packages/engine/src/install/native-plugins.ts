@@ -44,8 +44,13 @@
  *     planned against its new state, not the stale one.
  */
 import { lstatSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
-import type { Adapter, NativePluginTarget, PlanNativeRegistrationRequest } from '@agent-facets/adapter'
+import { isAbsolute, join, normalize } from 'node:path'
+import {
+  type Adapter,
+  isStrictlyInside,
+  type NativePluginTarget,
+  type PlanNativeRegistrationRequest,
+} from '@agent-facets/adapter'
 import {
   bytesEqual,
   describeInspectFailure,
@@ -666,14 +671,22 @@ async function assemble(
         })
       }
       for (const mutation of result.action.mutations) {
-        if (mutation.path.startsWith(registration.request.projectRoot) === false) {
+        // Adapter output is untrusted here: the path must be an absolute, normalized
+        // strict descendant of the checkout, and the checkout (not the adapter's
+        // own boundary) is the boundary the transaction enforces.
+        const { path } = mutation
+        if (
+          !isAbsolute(path) ||
+          normalize(path) !== path ||
+          !isStrictlyInside(path, registration.request.projectRoot)
+        ) {
           return fail({
             code: 'registration-failed',
             adapter: registration.adapter,
             detail: 'mutation outside project',
           })
         }
-        registered.push(mutation)
+        registered.push({ ...mutation, boundary: registration.request.projectRoot })
       }
     }
   }
@@ -713,7 +726,10 @@ function receiptMutation(
     }
     expected = load.observed
   } else expected = load.observed
-  if (claims.length === 0) {
+  // Retiring the last claim keeps a valid empty receipt, so a completed retirement
+  // stays distinguishable from a lost receipt while unrelated files remain. It owns
+  // nothing; a project with no receipt (never installed native assets) is untouched.
+  if (claims.length === 0 && load.kind !== 'loaded') {
     return {
       ok: true,
       mutation:

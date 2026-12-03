@@ -235,6 +235,21 @@ describe('removal', () => {
     expect(lockText()).toContain('"example"')
   })
 
+  test('E6: retiring the last native facet leaves a valid empty receipt, so a later install with a sibling file succeeds', async () => {
+    expect((await install(reproduce())).ok).toBe(true)
+    const receipt = nativeReceiptPath(dirname(receiptPath(projectRoot)), canonicalProjectPath(projectRoot))
+    const packages = join(projectRoot, '.facets/native-plugins/codex/packages')
+    const stranger = join(packages, 'stranger.txt')
+    write(stranger, 'mine')
+    const removed = await install(removeOp('example'))
+    expect(removed.ok).toBe(true)
+    expect(existsSync(receipt)).toBe(true)
+    expect(JSON.parse(readFileSync(receipt, 'utf8')).claims).toEqual([])
+    const later = await install(reproduce())
+    expect(later.ok).toBe(true)
+    expect(readFileSync(stranger, 'utf8')).toBe('mine')
+  })
+
   test('E3: the fallback path resolves verified local sources with the network blocked', async () => {
     twoFacets()
     expect((await install(reproduce())).ok).toBe(true)

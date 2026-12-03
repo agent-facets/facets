@@ -37,7 +37,14 @@ Before registration, each desired selected package directory must hold exactly
 its verified complete inventory: declared files with exact bytes and modes and
 nothing undeclared. Only those selected package subtrees are examined. Sibling
 versions, other packages and unavailable hosts are never scanned or touched. A
-diverging inventory is refused, not repaired. The adapter SDK and the public API
+diverging inventory is refused, not repaired, with one exception: a file the
+receipt owns is repaired from the verified source (bytes and mode) during an
+ordinary install, because the receipt is the proof of ownership. Unowned,
+undeclared or concurrently changed files are refused and left as they are.
+Registration mutations must be absolute strict descendants of the checkout and
+run with the checkout as boundary. Retiring the last claim leaves a valid empty
+receipt that owns nothing, so a later install is not mistaken for a lost
+receipt; a project that never installed native assets keeps no receipt. The adapter SDK and the public API
 and manifest versions are unchanged.
 
 Later recovery of an active host needs exact bytes, native settings

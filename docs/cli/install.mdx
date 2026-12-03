@@ -274,7 +274,7 @@ A variant for an adapter that is not selected, or that has no native plugin supp
 
 #### Ownership and removal
 
-Native files are owned by a machine-local receipt, not by `facets.lock`. Removing a facet deletes only the exact files the receipt lists, and only while they still match it. A host settings entry that Facets did not register is never changed.
+Native files are owned by a machine-local receipt, not by `facets.lock`. Removing a facet deletes only the exact files the receipt lists, and only while they still match it. A host settings entry that Facets did not register is never changed. Re-running `facet install` repairs a receipt-owned file whose bytes or mode drifted, restoring the verified original. It refuses any file the receipt does not own, or that changed while the install ran, and leaves it untouched. After the last native facet is removed, Facets keeps an empty receipt that owns nothing, so unrelated files left under `.facets/native-plugins` do not block later installs. A project that never installed native plugins gets no receipt.
 
 If the adapter that registered a plugin is not selected, a run that would update or retire that plugin fails with the plugin listed, and writes nothing. Select the adapter and re-run.
 

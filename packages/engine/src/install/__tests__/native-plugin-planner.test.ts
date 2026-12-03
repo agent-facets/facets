@@ -293,7 +293,7 @@ describe('unavailable hosts', () => {
 })
 
 describe('removal', () => {
-  test('E3: removal deletes exactly the receipt-owned files, unregisters first, receipt last', async () => {
+  test('E3: removal deletes exactly the receipt-owned files, unregisters first, receipt last (an empty receipt remains)', async () => {
     const desired = [facet('dep', '1.0.0', { codex: 'dep-codex' })]
     const first = await plan({ adapters: [codex()], desired })
     run(first.action)
@@ -302,7 +302,8 @@ describe('removal', () => {
     const kinds = removal.action.mutations.map((m) => `${m.kind}:${m.path.replace(checkout, '')}`)
     expect(kinds[0]).toBe('write:/.codex-settings.json')
     expect(kinds.filter((k) => k.startsWith('delete:/.facets')).length).toBe(2)
-    expect(kinds.at(-1)).toContain('delete:')
+    expect(kinds.at(-1)).toContain('write:')
+    expect(kinds.at(-1)).toContain('/receipts/')
     expect(removal.claims).toEqual([])
   })
 
@@ -664,5 +665,125 @@ describe('package inventory', () => {
     const script = first.action.kind === 'mutate' ? first.action.mutations.find((m) => m.path.endsWith('run.sh')) : null
     chmodSync(script?.path as string, 0o644)
     expect(checkNativePackageInventory(first, 'written')?.code).toBe('conflict')
+  })
+})
+
+describe('registration containment, repair and retirement', () => {
+  /** A host whose registration plan targets whatever `target` returns. */
+  function hostWriting(target: () => { path: string; boundary: string }): Adapter {
+    const base = host('codex')
+    return {
+      ...base,
+      plugins: {
+        ...(base.plugins as NonNullable<Adapter['plugins']>),
+        async planRegistration() {
+          const { path, boundary } = target()
+          const mutation: FileMutation = {
+            kind: 'write',
+            path,
+            boundary,
+            expected: { kind: 'absent' },
+            contents: enc('x'),
+          }
+          return { ok: true, action: { kind: 'mutate', mutations: [mutation] } }
+        },
+      },
+    }
+  }
+
+  const scriptOf = (planned: NativePluginPlan): string => {
+    const found =
+      planned.action.kind === 'mutate' ? planned.action.mutations.find((m) => m.path.endsWith('run.sh')) : null
+    if (!found) throw new Error('no script')
+    return found.path
+  }
+
+  test('R7: a registration path in an adjacent sibling that shares the checkout prefix is refused', async () => {
+    const sibling = join(root, 'proj-sibling')
+    const result = await planNativePlugins(
+      options({
+        adapters: [hostWriting(() => ({ path: join(sibling, 'x.txt'), boundary: sibling }))],
+        desired: [facet('dep', '1.0.0', { codex: 'p' })],
+      }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('registration-failed')
+    expect(readdirSync(root)).not.toContain('proj-sibling')
+  })
+
+  test('R7: dot-dot, relative and checkout-equal registration paths are refused', async () => {
+    for (const path of [join(checkout, '..', 'proj-sibling', 'x.txt'), 'x.txt', checkout]) {
+      const result = await planNativePlugins(
+        options({
+          adapters: [hostWriting(() => ({ path, boundary: checkout }))],
+          desired: [facet('dep', '1.0.0', { codex: 'p' })],
+        }),
+      )
+      expect(result.ok).toBe(false)
+    }
+  })
+
+  test('R7: an adapter-supplied boundary is replaced by the checkout for every registration mutation', async () => {
+    const inside = join(checkout, '.codex-extra.json')
+    const planned = await plan({
+      adapters: [hostWriting(() => ({ path: inside, boundary: join(checkout, 'deeper') }))],
+      desired: [facet('dep', '1.0.0', { codex: 'p' })],
+    })
+    if (planned.action.kind !== 'mutate') throw new Error('expected mutations')
+    const registered = planned.action.mutations.find((m) => m.path === inside)
+    expect(registered?.boundary).toBe(checkout)
+  })
+
+  test('E6: an ordinary install repairs a receipt-owned file whose bytes and mode changed, from the verified source', async () => {
+    const desired = [facet('dep', '1.0.0', { codex: 'p' })]
+    const first = await plan({ adapters: [codex()], desired })
+    run(first.action)
+    const script = scriptOf(first)
+    const verified = readFileSync(script)
+    writeFileSync(script, 'tampered')
+    chmodSync(script, 0o644)
+    const prior = readFileSync(script, 'utf8')
+    expect(prior).toBe('tampered')
+    const repair = await plan({ adapters: [codex()], desired })
+    run(repair.action)
+    expect(readFileSync(script).equals(verified)).toBe(true)
+    expect(statSync(script).mode & 0o777).toBe(0o755)
+    expect(checkNativePackageInventory(repair, 'written')).toBeNull()
+  })
+
+  test('E6: an unrelated file in the package directory is not repaired or adopted', async () => {
+    const desired = [facet('dep', '1.0.0', { codex: 'p' })]
+    const first = await plan({ adapters: [codex()], desired })
+    run(first.action)
+    const stranger = join(dirname(dirname(scriptOf(first))), 'stranger.txt')
+    writeFileSync(stranger, 'mine')
+    const result = await planNativePlugins(options({ adapters: [codex()], desired }))
+    expect(result.ok).toBe(false)
+    expect(readFileSync(stranger, 'utf8')).toBe('mine')
+  })
+
+  test('E7: retiring the last claim keeps a valid empty receipt; a sibling file does not make the next install lost', async () => {
+    const desired = [facet('dep', '1.0.0', { codex: 'p' })]
+    const first = await plan({ adapters: [codex()], desired })
+    run(first.action)
+    const stranger = join(dirname(dirname(dirname(scriptOf(first)))), 'stranger.txt')
+    writeFileSync(stranger, 'mine')
+    run((await plan({ adapters: [codex()], desired: [] })).action)
+    const receipt = nativeReceiptPath(receipts, checkout)
+    const loaded = loadNativeReceipt(receipt, checkout)
+    expect(loaded.kind).toBe('loaded')
+    if (loaded.kind === 'loaded') expect(loaded.receipt.claims).toEqual([])
+    expect(readFileSync(stranger, 'utf8')).toBe('mine')
+    const again = await planNativePlugins(options({ adapters: [codex()], desired: [] }))
+    if (!again.ok) throw new Error(`plan failed: ${JSON.stringify(again.failure)}`)
+    expect(again.plan.action.kind).toBe('unchanged')
+    const next = await plan({ adapters: [codex()], desired: [facet('more', '1.0.0', { codex: 'q' })] })
+    expect(next.claims.length).toBe(1)
+  })
+
+  test('E7: a project that never installed native assets gets no receipt', async () => {
+    const result = await plan({ adapters: [codex()], desired: [] })
+    expect(result.action.kind).toBe('unchanged')
+    expect(readdirSync(receipts)).toEqual([])
   })
 })
