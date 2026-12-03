@@ -7,6 +7,9 @@ import {
   LEGACY_FACET_ARCHIVE_VERSION,
   type LegacyBuildManifest,
   LegacyBuildManifestSchema,
+  NATIVE_FACET_ARCHIVE_VERSION,
+  type NativeBuildManifest,
+  NativeBuildManifestSchema,
   SUPPORTED_FACET_VERSIONS,
 } from '../schemas/build-manifest.ts'
 import { findDuplicateJsonMembers, mapArkErrors, parseJson } from './validate.ts'
@@ -33,6 +36,7 @@ export type BuildManifestParseFailure =
 export type ParsedBuildManifest =
   | { facetVersion: typeof LEGACY_FACET_ARCHIVE_VERSION; manifest: LegacyBuildManifest }
   | { facetVersion: typeof FACET_ARCHIVE_VERSION; manifest: CurrentBuildManifest }
+  | { facetVersion: typeof NATIVE_FACET_ARCHIVE_VERSION; manifest: NativeBuildManifest }
 
 export type ParseBuildManifestResult =
   | { ok: true; data: ParsedBuildManifest }
@@ -94,6 +98,29 @@ export function parseBuildManifestDocument(bytes: Uint8Array | string): ParseBui
       }
     }
     return { ok: true, data: { facetVersion: FACET_ARCHIVE_VERSION, manifest: validated } }
+  }
+
+  // `0.3` applies only to native-bearing archives, recognised by the
+  // `native` member. A `0.3` document without it is not a native release and
+  // falls through as unsupported rather than being reinterpreted.
+  if (
+    observedVersion === NATIVE_FACET_ARCHIVE_VERSION &&
+    typeof jsonResult.data === 'object' &&
+    jsonResult.data !== null &&
+    Object.hasOwn(jsonResult.data, 'native')
+  ) {
+    const validated = NativeBuildManifestSchema(jsonResult.data)
+    if (validated instanceof type.errors) {
+      return {
+        ok: false,
+        failure: {
+          code: 'schema-violation',
+          facetVersion: NATIVE_FACET_ARCHIVE_VERSION,
+          errors: mapArkErrors(validated),
+        },
+      }
+    }
+    return { ok: true, data: { facetVersion: NATIVE_FACET_ARCHIVE_VERSION, manifest: validated } }
   }
 
   return {

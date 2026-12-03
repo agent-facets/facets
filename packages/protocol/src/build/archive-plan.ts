@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { AssetType, ValidationError } from '@agent-facets/common'
 import {
   ASSET_DIRECTORY,
@@ -6,6 +7,7 @@ import {
   SKILL_PRIMARY_FILE,
   skillRootPath,
 } from '../materialization/identity.ts'
+import { validateAssetNameSegment } from '../schemas/asset-name.ts'
 
 /**
  * Archive plan — the single shared derivation of archive membership and
@@ -38,6 +40,12 @@ export type ArchivePlanErrorCode =
   | 'path-trailing-dot-or-space'
   // Declaration-site rules
   | 'site-top-level-under-skills'
+  | 'site-top-level-under-plugins'
+  // Native plugin declarations
+  | 'plugin-adapter-name'
+  | 'plugin-empty'
+  | 'plugin-executable-not-file'
+  | 'plugin-executable-duplicate'
   | 'site-skill-companion-is-primary'
   | 'reserved-root-manifest'
   // Whole-set collision rules
@@ -80,7 +88,18 @@ export interface ArchivePlanInput {
   agents?: Record<string, unknown> | undefined
   commands?: Record<string, unknown> | undefined
   files?: string[] | undefined
+  /** Native plugin payloads keyed by adapter; paths are relative to `plugins/<adapter>/`. */
+  plugins?: Record<string, PluginDeclaration> | undefined
 }
+
+/** One adapter's native payload declaration (paths relative to `plugins/<adapter>/`). */
+export interface PluginDeclaration {
+  files: string[]
+  executables?: string[] | undefined
+}
+
+/** The implicit archive root of native payloads. */
+export const PLUGINS_DIRECTORY = 'plugins'
 
 /** The reserved root path of the embedded manifest. */
 const MANIFEST_PATH = 'facet.json'
@@ -311,6 +330,18 @@ export function planArchiveEntries(manifest: ArchivePlanInput): ArchivePlanResul
         )
         continue
       }
+      if (declared.split('/')[0] === PLUGINS_DIRECTORY) {
+        errors.push(
+          planError(
+            'site-top-level-under-plugins',
+            site,
+            declared,
+            `Top-level files must not resolve under ${PLUGINS_DIRECTORY}/. Declare native payloads in "plugins" instead.`,
+            `top-level paths outside ${PLUGINS_DIRECTORY}/`,
+          ),
+        )
+        continue
+      }
       if (declared.split('/')[0] === ASSET_DIRECTORY.skill) {
         errors.push(
           planError(
@@ -324,6 +355,75 @@ export function planArchiveEntries(manifest: ArchivePlanInput): ArchivePlanResul
         continue
       }
       planned.push({ entry: { kind: 'archive-only', path: declared }, declarationSite: site })
+    }
+  }
+
+  // 3b. Native plugin payloads: `plugins[adapter].files`, relative to the
+  //     implicit `plugins/<adapter>/`. They are ordinary archive-only entries
+  //     (never loose assets); executability is a descriptor fact, not a
+  //     path fact, and is validated here against the declared files.
+  if (manifest.plugins) {
+    for (const [adapter, plugin] of Object.entries(manifest.plugins)) {
+      const site = `${PLUGINS_DIRECTORY}.${adapter}`
+      const nameCheck = validateAssetNameSegment(adapter)
+      if (!nameCheck.ok) {
+        errors.push(
+          planError(
+            'plugin-adapter-name',
+            site,
+            adapter,
+            `Plugin adapter "${adapter}" ${nameCheck.reason}`,
+            'a single-segment adapter name',
+          ),
+        )
+        continue
+      }
+      if (plugin.files.length === 0) {
+        errors.push(
+          planError('plugin-empty', `${site}.files`, '', `Plugin "${adapter}" declares no files.`, 'at least one file'),
+        )
+        continue
+      }
+      const declaredFiles = new Set<string>()
+      for (const declared of plugin.files) {
+        const pathErrors = validateSupplementaryPath(declared, `${site}.files`)
+        if (pathErrors.length > 0) {
+          errors.push(...pathErrors)
+          continue
+        }
+        declaredFiles.add(declared)
+        planned.push({
+          entry: { kind: 'archive-only', path: `${PLUGINS_DIRECTORY}/${adapter}/${declared}` },
+          declarationSite: `${site}.files`,
+        })
+      }
+      const seenExecutables = new Set<string>()
+      for (const executable of plugin.executables ?? []) {
+        if (seenExecutables.has(executable)) {
+          errors.push(
+            planError(
+              'plugin-executable-duplicate',
+              `${site}.executables`,
+              executable,
+              `Executable "${executable}" is listed more than once.`,
+              'each executable listed once',
+            ),
+          )
+          continue
+        }
+        seenExecutables.add(executable)
+        if (!declaredFiles.has(executable)) {
+          errors.push(
+            planError(
+              'plugin-executable-not-file',
+              `${site}.executables`,
+              executable,
+              `Executable "${executable}" is not one of plugin "${adapter}" declared files.`,
+              'an exact member of the plugin files list',
+            ),
+          )
+        }
+      }
     }
   }
 
@@ -396,4 +496,33 @@ export function planArchiveEntries(manifest: ArchivePlanInput): ArchivePlanResul
   const entries = accepted.map((p) => p.entry)
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   return { ok: true, data: entries }
+}
+
+/**
+ * Digest binding the native descriptor, the ordered path/mode facts, and the
+ * bytes of every plugin file. Recomputable from the embedded `facet.json` and
+ * the per-file content hashes alone. Modes are `755` for declared executables
+ * and `644` otherwise; adapters and files are sorted so declaration order is
+ * not significant. Returns `sha256:<hex>`.
+ */
+export function computeNativeDigest(
+  plugins: Record<string, PluginDeclaration>,
+  hashByPath: Record<string, string | undefined>,
+): string {
+  const adapters = Object.keys(plugins)
+    .sort()
+    .map((adapter) => {
+      const plugin = plugins[adapter] as PluginDeclaration
+      const executables = new Set(plugin.executables ?? [])
+      const files = [...plugin.files].sort().map((path) => ({
+        path,
+        mode: executables.has(path) ? '755' : '644',
+        hash: hashByPath[`${PLUGINS_DIRECTORY}/${adapter}/${path}`] ?? null,
+      }))
+      return { adapter, files }
+    })
+  const digest = createHash('sha256')
+    .update(JSON.stringify({ native: 1, adapters }))
+    .digest('hex')
+  return `sha256:${digest}`
 }

@@ -1,5 +1,5 @@
 import { type AssetType, type ValidationError, validateAssetName } from '@agent-facets/common'
-import { planArchiveEntries } from '../build/archive-plan.ts'
+import { computeNativeDigest, planArchiveEntries } from '../build/archive-plan.ts'
 import { computeContentHash, INNER_ARCHIVE_NAME, parseFacetArchive, parseInnerArchive } from '../build/content-hash.ts'
 import { detectNamingCollisions } from '../build/detect-collisions.ts'
 import { validateRawTarEntries } from '../build/tar-headers.ts'
@@ -10,9 +10,14 @@ import {
   resolvePromptsFromMap,
   validateFacetManifest,
   validateLegacyFacetManifest,
+  validateNativeFacetManifest,
 } from '../loaders/facet.ts'
-import type { CurrentBuildManifest, LegacyBuildManifest } from '../schemas/build-manifest.ts'
-import { FACET_ARCHIVE_VERSION, LEGACY_FACET_ARCHIVE_VERSION } from '../schemas/build-manifest.ts'
+import type { CurrentBuildManifest, LegacyBuildManifest, NativeBuildManifest } from '../schemas/build-manifest.ts'
+import {
+  FACET_ARCHIVE_VERSION,
+  LEGACY_FACET_ARCHIVE_VERSION,
+  NATIVE_FACET_ARCHIVE_VERSION,
+} from '../schemas/build-manifest.ts'
 import type { FacetManifest } from '../schemas/facet-manifest.ts'
 import type { LegacyFacetManifest } from '../schemas/facet-manifest-legacy.ts'
 import type { AssetIntegrityFailure, FacetIntegrityFailure } from './types.ts'
@@ -93,6 +98,16 @@ export type VerifiedFacetArchive =
   | {
       archiveVersion: typeof FACET_ARCHIVE_VERSION
       buildManifest: CurrentBuildManifest
+      facetManifest: FacetManifest
+      entries: VerifiedEntry[]
+    }
+  /**
+   * Native-bearing `0.3` archives: same classified entries as `0.2`; plugin
+   * files appear as `archive-only` entries (never loose assets).
+   */
+  | {
+      archiveVersion: typeof NATIVE_FACET_ARCHIVE_VERSION
+      buildManifest: NativeBuildManifest
       facetManifest: FacetManifest
       entries: VerifiedEntry[]
     }
@@ -446,7 +461,7 @@ function verifyLegacyContents(
  * supplementary content kept as opaque bytes (design D6).
  */
 function verifyCurrentContents(
-  buildManifest: CurrentBuildManifest,
+  buildManifest: CurrentBuildManifest | NativeBuildManifest,
   bytesByPath: Map<string, Uint8Array>,
 ): ValidateFacetArchiveResult {
   // Embedded facet.json under the current schema (includes duplicate-JSON-
@@ -469,7 +484,8 @@ function verifyCurrentContents(
       },
     }
   }
-  const facetResult = validateFacetManifest(manifestBytes)
+  const isNative = buildManifest.facetVersion === NATIVE_FACET_ARCHIVE_VERSION
+  const facetResult = isNative ? validateNativeFacetManifest(manifestBytes) : validateFacetManifest(manifestBytes)
   if (!facetResult.ok) {
     return {
       ok: false,
@@ -483,6 +499,25 @@ function verifyCurrentContents(
     }
   }
   const facetManifest = facetResult.data
+
+  // A loose (`0.2`) archive that claims native activation fails: the
+  // payload would otherwise be silently lost (no `plugins` in the format).
+  if (!isNative && facetManifest.plugins !== undefined) {
+    return {
+      ok: false,
+      failure: {
+        code: 'validation',
+        errors: [
+          {
+            path: `${FACET_MANIFEST_FILE}.plugins`,
+            message: 'A 0.2 archive cannot declare native plugins; native-bearing releases use format 0.3.',
+            expected: 'no plugins in a loose archive',
+            actual: 'plugins declared',
+          },
+        ],
+      },
+    }
+  }
 
   // Expected membership comes from the shared archive plan — NEVER from
   // the build manifest, which is attacker-controlled (design D3/D5).
@@ -549,6 +584,31 @@ function verifyCurrentContents(
   }
   if (membershipErrors.length > 0) {
     return { ok: false, failure: { code: 'validation', errors: membershipErrors } }
+  }
+
+  // Native digest: binds the descriptor, ordered path/mode facts and plugin
+  // bytes. Recomputed from the trusted manifest and the verified per-file
+  // hashes; the recorded digest cannot select a different descriptor or mode.
+  // (Hashes are compared per-entry below; the digest uses the recorded map,
+  // so a mismatch in either place fails.)
+  if (buildManifest.facetVersion === NATIVE_FACET_ARCHIVE_VERSION && facetManifest.plugins) {
+    const observedDigest = computeNativeDigest(facetManifest.plugins, fileHashes)
+    if (observedDigest !== buildManifest.native.digest) {
+      return {
+        ok: false,
+        failure: {
+          code: 'validation',
+          errors: [
+            {
+              path: 'build-manifest.json.native.digest',
+              message: 'Native digest does not match the plugin descriptor, path/mode facts, and file hashes.',
+              expected: observedDigest,
+              actual: buildManifest.native.digest,
+            },
+          ],
+        },
+      }
+    }
   }
 
   // Byte-verify every entry against its recorded hash.
@@ -622,13 +682,11 @@ function verifyCurrentContents(
     return { ok: false, failure: { code: 'validation', errors: ruleErrors } }
   }
 
-  return {
-    ok: true,
-    data: {
-      archiveVersion: FACET_ARCHIVE_VERSION,
-      buildManifest,
-      facetManifest,
-      entries,
-    },
+  if (buildManifest.facetVersion === NATIVE_FACET_ARCHIVE_VERSION) {
+    return {
+      ok: true,
+      data: { archiveVersion: NATIVE_FACET_ARCHIVE_VERSION, buildManifest, facetManifest, entries },
+    }
   }
+  return { ok: true, data: { archiveVersion: FACET_ARCHIVE_VERSION, buildManifest, facetManifest, entries } }
 }

@@ -13,6 +13,15 @@ export const FACET_ARCHIVE_VERSION = 0.2
 /** The legacy archive format version, accepted as consumer input during the compatibility window. */
 export const LEGACY_FACET_ARCHIVE_VERSION = 0.1
 
+/**
+ * The native-bearing archive format version. Applies ONLY to archives whose
+ * embedded `facet.json` declares `plugins`; loose releases stay `0.2`/`0.1`.
+ * Deliberately NOT part of `SUPPORTED_FACET_VERSIONS`, which lists the loose
+ * formats a pre-native consumer verifies: that list is what an older
+ * consumer reports, and `0.3` is rejected by it as unsupported (fail closed).
+ */
+export const NATIVE_FACET_ARCHIVE_VERSION = 0.3
+
 /** Every archive format version this implementation can verify. */
 export const SUPPORTED_FACET_VERSIONS: readonly number[] = [LEGACY_FACET_ARCHIVE_VERSION, FACET_ARCHIVE_VERSION]
 
@@ -75,6 +84,28 @@ export const CurrentBuildManifestSchema = type({
 
 /** Inferred TypeScript type for a validated current (`0.2`) build manifest */
 export type CurrentBuildManifest = typeof CurrentBuildManifestSchema.infer
+
+/**
+ * Native-bearing `0.3` build-manifest schema: the `0.2` `files` map plus a
+ * `native.digest` binding the plugin descriptor, ordered path/mode facts and
+ * file bytes (see `computeNativeDigest`). Membership is still derived from
+ * the embedded `facet.json`, never from this document.
+ */
+export const NativeBuildManifestSchema = type({
+  facetVersion: type.unit(NATIVE_FACET_ARCHIVE_VERSION),
+  archive: type.unit(INNER_ARCHIVE_NAME),
+  integrity: INTEGRITY_RE,
+  files: type.Record('string', type(INTEGRITY_RE)),
+  native: type({ digest: INTEGRITY_RE }),
+}).narrow((data, ctx) => {
+  if (Object.hasOwn(data, 'assets')) {
+    return ctx.mustBe('a native 0.3 build manifest without a legacy "assets" map')
+  }
+  return true
+})
+
+/** Inferred TypeScript type for a validated native (`0.3`) build manifest */
+export type NativeBuildManifest = typeof NativeBuildManifestSchema.infer
 
 // --- Transitional permissive schema ---
 

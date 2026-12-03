@@ -18,8 +18,14 @@ export type {
   ArchivePlanErrorCode,
   ArchivePlanInput,
   ArchivePlanResult,
+  PluginDeclaration,
 } from './build/archive-plan.ts'
-export { planArchiveEntries, validateSupplementaryPath } from './build/archive-plan.ts'
+export {
+  computeNativeDigest,
+  PLUGINS_DIRECTORY,
+  planArchiveEntries,
+  validateSupplementaryPath,
+} from './build/archive-plan.ts'
 // content hashing + archive format (deterministic tar layout, hash format,
 // constants — all part of the integrity contract)
 export type { ArchiveEntry, FacetArchiveParseFailure, ParseFacetArchiveResult } from './build/content-hash.ts'
@@ -238,13 +244,20 @@ export {
   validateAssetNameSegment,
 } from './schemas/asset-name.ts'
 // schemas
-export type { BuildManifest, CurrentBuildManifest, LegacyBuildManifest } from './schemas/build-manifest.ts'
+export type {
+  BuildManifest,
+  CurrentBuildManifest,
+  LegacyBuildManifest,
+  NativeBuildManifest,
+} from './schemas/build-manifest.ts'
 export {
   BuildManifestSchema,
   CurrentBuildManifestSchema,
   FACET_ARCHIVE_VERSION,
   LEGACY_FACET_ARCHIVE_VERSION,
   LegacyBuildManifestSchema,
+  NATIVE_FACET_ARCHIVE_VERSION,
+  NativeBuildManifestSchema,
   SUPPORTED_FACET_VERSIONS,
 } from './schemas/build-manifest.ts'
 export type { FacetManifest } from './schemas/facet-manifest.ts'
