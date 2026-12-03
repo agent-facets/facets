@@ -23,6 +23,7 @@ import {
   type FileMutation,
   type FileMutationAction,
   type FileReadSyscalls,
+  type FileState,
   inspectFileState,
   type NativeFileMode,
 } from '@agent-facets/common'
@@ -41,7 +42,13 @@ export interface NativeFileReceipt {
 
 export interface NativeClaim {
   readonly adapter: string
+  /** Canonical owning facet name; may differ from the host package name. */
+  readonly facet: string
+  /** Host-native package name. */
   readonly package: string
+  /** Native release version of the host variant. */
+  readonly nativeVersion: string
+  /** `sha256:` digest of this host variant's file paths, bytes and modes ({@link nativeReleaseDigest}). */
   readonly releaseDigest: string
   /** Local marker proving this machine made the claim. */
   readonly marker: string
@@ -57,8 +64,10 @@ export interface NativeReceipt {
 const FileSchema = type({ path: 'string', sha256: /^[0-9a-f]{64}$/, mode: '420 | 493' })
 const ClaimSchema = type({
   adapter: 'string > 0',
+  facet: 'string > 0',
   package: 'string > 0',
-  releaseDigest: 'string > 0',
+  nativeVersion: 'string > 0',
+  releaseDigest: /^sha256:[0-9a-f]{64}$/,
   marker: 'string > 0',
   files: FileSchema.array(),
 })
@@ -75,18 +84,34 @@ export function sha256Hex(contents: Uint8Array): string {
   return createHash('sha256').update(contents).digest('hex')
 }
 
+/**
+ * Digest of one host variant: its verified file bytes and declared modes only.
+ * Sibling targets and unrelated manifest fields never enter it. Order-independent.
+ */
+export function nativeReleaseDigest(files: readonly NativeFileReceipt[]): string {
+  const rows = files
+    .map((f) => [f.path, f.sha256, f.mode] as const)
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+  return `sha256:${sha256Hex(new TextEncoder().encode(JSON.stringify(rows)))}`
+}
+
 export function nativeReceiptPath(receiptsDir: string, checkout: string): string {
   const hash = createHash('sha256').update(checkout).digest('hex').slice(0, 12)
   return join(receiptsDir, `native-${basename(checkout)}-${hash}.json`)
 }
 
+/** `observed` is the exact receipt-file state this load validated; it is the write precondition. */
 export type NativeReceiptLoad =
+  | { readonly kind: 'loaded'; readonly receipt: NativeReceipt; readonly observed: FileState }
+  | { readonly kind: 'missing'; readonly observed: FileState }
+  | { readonly kind: 'unusable'; readonly reason: string }
+
+type ParsedReceipt =
   | { readonly kind: 'loaded'; readonly receipt: NativeReceipt }
-  | { readonly kind: 'missing' }
   | { readonly kind: 'unusable'; readonly reason: string }
 
 /** Parse and validate receipt text for `checkout`. Never throws. */
-export function parseNativeReceipt(text: string, checkout: string): NativeReceiptLoad {
+export function parseNativeReceipt(text: string, checkout: string): ParsedReceipt {
   let raw: unknown
   try {
     raw = JSON.parse(text)
@@ -98,9 +123,30 @@ export function parseNativeReceipt(text: string, checkout: string): NativeReceip
   if (parsed.checkout !== checkout) {
     return { kind: 'unusable', reason: 'receipt belongs to a different checkout' }
   }
+  const facets = new Set<string>()
+  const packages = new Set<string>()
   for (const claim of parsed.claims) {
+    const paths = new Set<string>()
     for (const file of claim.files) {
       if (!isSafeReceiptPath(file.path)) return { kind: 'unusable', reason: `invalid file path: ${file.path}` }
+      if (paths.has(file.path)) return { kind: 'unusable', reason: `duplicate file path: ${file.path}` }
+      paths.add(file.path)
+    }
+    if (claim.releaseDigest !== nativeReleaseDigest(claim.files)) {
+      return { kind: 'unusable', reason: `release digest does not match files for ${claim.adapter}/${claim.facet}` }
+    }
+    const f = `${claim.adapter}\0${claim.facet}`
+    const p = `${claim.adapter}\0${claim.package}`
+    if (facets.has(f)) return { kind: 'unusable', reason: `duplicate facet claim: ${claim.adapter}/${claim.facet}` }
+    if (packages.has(p))
+      return { kind: 'unusable', reason: `duplicate package claim: ${claim.adapter}/${claim.package}` }
+    facets.add(f)
+    packages.add(p)
+  }
+  // A facet name equal to another claim's package name makes a name ambiguous.
+  for (const claim of parsed.claims) {
+    if (claim.facet !== claim.package && packages.has(`${claim.adapter}\0${claim.facet}`)) {
+      return { kind: 'unusable', reason: `ambiguous ownership: ${claim.adapter}/${claim.facet}` }
     }
   }
   return { kind: 'loaded', receipt: parsed as NativeReceipt }
@@ -110,8 +156,9 @@ export function parseNativeReceipt(text: string, checkout: string): NativeReceip
 export function loadNativeReceipt(path: string, checkout: string, sys?: FileReadSyscalls): NativeReceiptLoad {
   const state = inspectFileState(path, sys)
   if (!state.ok) return { kind: 'unusable', reason: 'receipt could not be inspected' }
-  if (state.state.kind === 'absent') return { kind: 'missing' }
-  return parseNativeReceipt(new TextDecoder().decode(state.state.contents), checkout)
+  if (state.state.kind === 'absent') return { kind: 'missing', observed: state.state }
+  const parsed = parseNativeReceipt(new TextDecoder().decode(state.state.contents), checkout)
+  return parsed.kind === 'loaded' ? { ...parsed, observed: state.state } : parsed
 }
 
 /** Validate a receipt before it is persisted; throws on a malformed one. */
@@ -121,20 +168,23 @@ export function encodeNativeReceipt(receipt: NativeReceipt): string {
   return jsonFileText(receipt)
 }
 
-/** The receipt write as a transaction mutation (precondition: what is on disk now). */
+/**
+ * The receipt write as a transaction mutation. Its precondition is the exact
+ * state `load` validated, never a fresh re-read: a receipt changed after load
+ * fails the precondition, aborts the batch and rolls everything back. An
+ * unusable receipt supplies no precondition (adoption is a separate decision).
+ */
 export function nativeReceiptMutation(
   receipt: NativeReceipt,
   receiptsDir: string,
-  sys?: FileReadSyscalls,
+  load: NativeReceiptLoad,
 ): FileMutation {
-  const path = nativeReceiptPath(receiptsDir, receipt.checkout)
-  const observed = inspectFileState(path, sys)
-  if (!observed.ok) throw new Error(`cannot inspect native receipt at ${path}`)
+  if (load.kind === 'unusable') throw new Error(`native receipt unusable, refusing to write: ${load.reason}`)
   return {
     kind: 'write',
-    path,
+    path: nativeReceiptPath(receiptsDir, receipt.checkout),
     boundary: receiptsDir,
-    expected: observed.state,
+    expected: load.observed,
     contents: new TextEncoder().encode(encodeNativeReceipt(receipt)),
   }
 }
@@ -157,31 +207,49 @@ export type CleanupAuthority =
  * loaded receipt with a matching claim says yes. Missing or unusable receipts
  * deny; the lockfile never decides.
  */
-export function authorizeNativeCleanup(load: NativeReceiptLoad, adapter: string, pkg: string): CleanupAuthority {
+export function authorizeNativeCleanup(load: NativeReceiptLoad, adapter: string, name: string): CleanupAuthority {
   if (load.kind === 'missing') return { allowed: false, reason: 'no native receipt: nothing authorizes cleanup' }
   if (load.kind === 'unusable') return { allowed: false, reason: `native receipt unusable: ${load.reason}` }
-  const claim = load.receipt.claims.find((c) => c.adapter === adapter && c.package === pkg)
-  if (!claim) return { allowed: false, reason: 'no native claim for this adapter and package' }
+  const matches = load.receipt.claims.filter((c) => c.adapter === adapter && (c.facet === name || c.package === name))
+  if (matches.length === 0) return { allowed: false, reason: 'no native claim for this adapter and facet or package' }
+  const [claim] = matches
+  if (matches.length > 1 || !claim) return { allowed: false, reason: 'ambiguous native ownership for this name' }
   return { allowed: true, claim }
 }
 
+export interface ClaimRef {
+  readonly adapter: string
+  readonly facet?: string
+  readonly package?: string
+}
+
 /**
- * Next claims after a change. Claims whose adapter is unavailable are kept
- * unchanged, and retirement of them is blocked until the adapter returns.
+ * Next claims after a change. A previous claim whose adapter is unavailable is
+ * kept exactly, even when `next` supplies a replacement for it; the replacement
+ * is dropped and reported in `blockedUpdates`. Retiring such a claim is blocked
+ * until the adapter returns. A ref matches a claim by adapter and facet or package.
  */
 export function reconcileClaims(
   existing: readonly NativeClaim[],
   next: readonly NativeClaim[],
   availableAdapters: ReadonlySet<string>,
-  retiring: readonly { adapter: string; package: string }[] = [],
-): { claims: readonly NativeClaim[]; blockedRetirements: readonly { adapter: string; package: string }[] } {
-  const same = (a: { adapter: string; package: string }, b: { adapter: string; package: string }) =>
-    a.adapter === b.adapter && a.package === b.package
+  retiring: readonly ClaimRef[] = [],
+): {
+  claims: readonly NativeClaim[]
+  blockedRetirements: readonly ClaimRef[]
+  blockedUpdates: readonly NativeClaim[]
+} {
+  const refers = (r: ClaimRef, c: NativeClaim) =>
+    r.adapter === c.adapter &&
+    ((r.facet !== undefined && r.facet === c.facet) || (r.package !== undefined && r.package === c.package))
   const blockedRetirements = retiring.filter((r) => !availableAdapters.has(r.adapter))
+  const held = existing.filter((c) => !availableAdapters.has(c.adapter))
+  const blockedUpdates = next.filter((n) => held.some((c) => refers(n, c)))
+  const accepted = next.filter((n) => !blockedUpdates.includes(n))
   const kept = existing.filter((c) => {
-    if (next.some((n) => same(n, c))) return false
-    if (!availableAdapters.has(c.adapter)) return true
-    return !retiring.some((r) => same(r, c))
+    if (held.includes(c)) return true
+    if (accepted.some((n) => refers(n, c))) return false
+    return !retiring.some((r) => refers(r, c))
   })
-  return { claims: [...kept, ...next], blockedRetirements }
+  return { claims: [...kept, ...accepted], blockedRetirements, blockedUpdates }
 }

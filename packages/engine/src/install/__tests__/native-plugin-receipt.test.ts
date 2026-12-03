@@ -9,6 +9,11 @@
  * E3 a failed receipt write rolls back every native file and leaves no receipt.
  * I1 claims for an unavailable adapter are kept unchanged and not retired.
  * L1 reconciling with the same claims is stable.
+ * R3 offline remove accepts a facet name distinct from its host package; an ambiguous name denies.
+ * R4 adapter+facet and adapter+package are unique; ambiguous ownership, duplicate paths and bad digests are unusable.
+ * E4 the release digest covers this host's bytes and modes only, in any file order.
+ * E5 the write precondition is the state validated at load; a receipt changed after load aborts and rolls back.
+ * I2 an unavailable adapter's exact claim survives a changed replacement; the update is blocked.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
@@ -26,6 +31,7 @@ import {
   type NativeReceipt,
   nativeReceiptMutation,
   nativeReceiptPath,
+  nativeReleaseDigest,
   parseNativeReceipt,
   reconcileClaims,
   sha256Hex,
@@ -45,12 +51,15 @@ beforeEach(() => {
 afterEach(() => removeTempRoot(root))
 
 const body = new TextEncoder().encode('#!/bin/sh\nexit 0\n')
-const claim = (adapter = 'a1', pkg = 'p1'): NativeClaim => ({
+const runFile = { path: 'bin/run.sh', sha256: sha256Hex(body), mode: 0o755 } as const
+const claim = (adapter = 'a1', pkg = 'p1', facet = `f-${pkg}`): NativeClaim => ({
   adapter,
+  facet,
   package: pkg,
-  releaseDigest: 'sha256:abc',
+  nativeVersion: '1.0.0',
+  releaseDigest: nativeReleaseDigest([runFile]),
   marker: 'm-1',
-  files: [{ path: 'bin/run.sh', sha256: sha256Hex(body), mode: 0o755 }],
+  files: [runFile],
 })
 const receipt = (claims: NativeClaim[] = [claim()]): NativeReceipt => ({ version: 1, checkout, claims })
 const fileWrite = (): FileMutation => ({
@@ -61,16 +70,18 @@ const fileWrite = (): FileMutation => ({
   contents: body,
   mode: 0o755,
 })
-const batch = (r: NativeReceipt) =>
-  withNativeReceipt({ kind: 'mutate', mutations: [fileWrite()] }, nativeReceiptMutation(r, receipts))
+const loadNow = () => loadNativeReceipt(nativeReceiptPath(receipts, checkout), checkout)
+const batch = (r: NativeReceipt, load = loadNow()) =>
+  withNativeReceipt({ kind: 'mutate', mutations: [fileWrite()] }, nativeReceiptMutation(r, receipts, load))
 
 describe('native plugin receipt', () => {
   test('E1 round-trips through the transaction and load', () => {
     const r = receipt()
     expect(new FileTransaction(nodeFsSyscalls).apply(batch(r)).ok).toBe(true)
     const loaded = loadNativeReceipt(nativeReceiptPath(receipts, checkout), checkout)
-    expect(loaded).toEqual({ kind: 'loaded', receipt: r })
+    expect(loaded).toMatchObject({ kind: 'loaded', receipt: r })
     expect(parseNativeReceipt(encodeNativeReceipt(r), checkout)).toEqual({ kind: 'loaded', receipt: r })
+    expect(r.claims[0]?.facet).toBe('f-p1')
     expect(statSync(join(checkout, 'bin', 'run.sh')).mode & 0o777).toBe(0o755)
   })
 
@@ -87,7 +98,7 @@ describe('native plugin receipt', () => {
   })
 
   test('E2 an unchanged action still persists the receipt', () => {
-    const action = withNativeReceipt({ kind: 'unchanged' }, nativeReceiptMutation(receipt(), receipts))
+    const action = withNativeReceipt({ kind: 'unchanged' }, nativeReceiptMutation(receipt(), receipts, loadNow()))
     expect(action.kind === 'mutate' && action.mutations.length).toBe(1)
   })
 
@@ -140,6 +151,86 @@ describe('native plugin receipt', () => {
     ])
     expect(out.claims).toEqual([claim('gone', 'p1')])
     expect(out.blockedRetirements).toEqual([{ adapter: 'gone', package: 'p1' }])
+  })
+
+  test('I2 an unavailable adapter keeps its exact claim when a changed replacement is supplied', () => {
+    const old = claim('gone', 'p1')
+    const replacement: NativeClaim = { ...old, nativeVersion: '2.0.0', marker: 'm-2' }
+    const out = reconcileClaims([old], [replacement], new Set(['a1']))
+    expect(out.claims).toEqual([old])
+    expect(out.blockedUpdates).toEqual([replacement])
+    // an available adapter's replacement still wins
+    const live = claim('a1', 'p2')
+    const out2 = reconcileClaims([live], [{ ...live, nativeVersion: '2.0.0' }], new Set(['a1']))
+    expect(out2.claims).toEqual([{ ...live, nativeVersion: '2.0.0' }])
+    expect(out2.blockedUpdates).toEqual([])
+  })
+
+  test('R3 offline remove may name the facet or the package; names are not interchangeable across adapters', () => {
+    const load = {
+      kind: 'loaded',
+      receipt: receipt([claim('a1', 'host-pkg', 'my-facet')]),
+      observed: ABSENT_FILE,
+    } as const
+    expect(authorizeNativeCleanup(load, 'a1', 'my-facet').allowed).toBe(true)
+    expect(authorizeNativeCleanup(load, 'a1', 'host-pkg').allowed).toBe(true)
+    expect(authorizeNativeCleanup(load, 'a2', 'my-facet').allowed).toBe(false)
+    const ambiguous = {
+      kind: 'loaded',
+      receipt: receipt([claim('a1', 'x', 'y'), claim('a1', 'y', 'z')]),
+      observed: ABSENT_FILE,
+    } as const
+    expect(authorizeNativeCleanup(ambiguous, 'a1', 'y').allowed).toBe(false)
+  })
+
+  test('R4 duplicate facet or package claims and ambiguous ownership are unusable', () => {
+    const parse = (cs: NativeClaim[]) => parseNativeReceipt(JSON.stringify(receipt(cs)), checkout).kind
+    expect(parse([claim('a1', 'p1', 'f'), claim('a1', 'p2', 'f')])).toBe('unusable')
+    expect(parse([claim('a1', 'p1', 'f1'), claim('a1', 'p1', 'f2')])).toBe('unusable')
+    expect(parse([claim('a1', 'x', 'y'), claim('a1', 'y', 'z')])).toBe('unusable')
+    expect(parse([claim('a1', 'p1', 'f'), claim('a2', 'p1', 'f')])).toBe('loaded')
+    const dupPath = { ...claim(), files: [runFile, runFile], releaseDigest: nativeReleaseDigest([runFile, runFile]) }
+    expect(parse([dupPath])).toBe('unusable')
+  })
+
+  test('R4 a release digest that is not a verified variant digest is unusable', () => {
+    for (const bad of ['sha256:abc', 'nope', nativeReleaseDigest([{ ...runFile, mode: 0o644 }])]) {
+      const r = receipt([{ ...claim(), releaseDigest: bad }])
+      expect(parseNativeReceipt(JSON.stringify(r), checkout).kind).toBe('unusable')
+      expect(() => encodeNativeReceipt(r)).toThrow()
+    }
+    const noVersion = { ...claim(), nativeVersion: '' }
+    expect(parseNativeReceipt(JSON.stringify(receipt([noVersion])), checkout).kind).toBe('unusable')
+  })
+
+  test('E4 the digest covers this host bytes and modes only, order-independent', () => {
+    const other = { path: 'lib/x.js', sha256: sha256Hex(new TextEncoder().encode('x')), mode: 0o644 } as const
+    expect(nativeReleaseDigest([runFile, other])).toBe(nativeReleaseDigest([other, runFile]))
+    expect(nativeReleaseDigest([runFile])).not.toBe(nativeReleaseDigest([{ ...runFile, mode: 0o644 }]))
+    expect(nativeReleaseDigest([runFile])).not.toBe(nativeReleaseDigest([{ ...runFile, sha256: other.sha256 }]))
+    expect(nativeReleaseDigest([runFile])).toBe(claim('a1', 'p1', 'any-facet').releaseDigest)
+  })
+
+  test('E5 a receipt changed after load refuses the transaction and rolls back', () => {
+    const rpath = nativeReceiptPath(receipts, checkout)
+    expect(new FileTransaction(nodeFsSyscalls).apply(batch(receipt())).ok).toBe(true)
+    const stale = loadNow()
+    const intervening = encodeNativeReceipt(receipt([claim('a1', 'p9')]))
+    Bun.write(rpath, intervening)
+    // re-reading the intervening file must not authorize it: the stale load is the precondition
+    const next = receipt([claim('a1', 'p1'), claim('a1', 'p2')])
+    const mutation = withNativeReceipt(
+      { kind: 'mutate', mutations: [{ ...fileWrite(), path: join(checkout, 'bin', 'other.sh') }] },
+      nativeReceiptMutation(next, receipts, stale),
+    )
+    const result = new FileTransaction(nodeFsSyscalls).apply(mutation)
+    expect(result.ok).toBe(false)
+    expect(existsSync(join(checkout, 'bin', 'other.sh'))).toBe(false)
+    expect(readFileSync(rpath, 'utf8')).toBe(intervening)
+  })
+
+  test('E5 an unusable receipt supplies no write precondition', () => {
+    expect(() => nativeReceiptMutation(receipt(), receipts, { kind: 'unusable', reason: 'x' })).toThrow()
   })
 
   test('L1 reconciling identical claims is stable', () => {
