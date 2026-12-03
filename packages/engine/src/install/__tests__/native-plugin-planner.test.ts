@@ -1,0 +1,465 @@
+/**
+ * Contract: native plugin planner (see native-plugins.ts).
+ *
+ * E1 a variant for an unavailable host is pending, never claimed, never written.
+ * E2 an unavailable host's unchanged claim is retained byte-for-byte; a changed
+ *    release or a retirement blocks the whole plan.
+ * E3 deletion is limited to receipt-owned bytes and modes.
+ * E4 recovery needs explicit scope and exact bytes, modes and registration.
+ * R1 declined activation approval returns before any action.
+ * R2 a missing receipt with an active namespace refuses cleanup and recovery.
+ * R3 recovery approval is not activation approval.
+ * I1 planning leaves the disk unchanged.
+ * L1 replanning re-reads documents changed since the first plan.
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { ADAPTER_API_VERSION, type Adapter, type NativeManifestFile } from '@agent-facets/adapter'
+import { type FileMutation, type FileMutationAction, inspectFileState } from '@agent-facets/common'
+import { makeTempRoot, removeTempRoot } from '../../fs/__tests__/helpers.ts'
+import {
+  encodeNativeReceipt,
+  loadNativeReceipt,
+  type NativeReceiptLoad,
+  nativeReceiptPath,
+} from '../native-plugin-receipt.ts'
+import type { NativeVariant } from '../native-plugin-source.ts'
+import {
+  type NativeFacetInput,
+  type NativePluginPlan,
+  type PlanNativePluginsOptions,
+  planNativePlugins,
+  replanNativeRegistrations,
+} from '../native-plugins.ts'
+
+let root: string
+let checkout: string
+let receipts: string
+beforeEach(() => {
+  root = makeTempRoot('facet-native-planner-')
+  checkout = join(root, 'proj')
+  receipts = join(root, 'receipts')
+  mkdirSync(checkout)
+  mkdirSync(receipts)
+})
+afterEach(() => removeTempRoot(root))
+
+const enc = (text: string) => new TextEncoder().encode(text)
+
+function variant(adapter: string, name: string, version: string, script = 'exit 0'): NativeVariant {
+  return {
+    adapter,
+    files: [
+      { path: 'bin/run.sh', bytes: enc(`#!/bin/sh\n${script}\n`), mode: 0o755, hash: 'sha256:x' },
+      { path: 'plugin.json', bytes: enc(JSON.stringify({ name, version })), mode: 0o644, hash: 'sha256:y' },
+    ],
+  }
+}
+
+function facet(name: string, version: string, variants: Record<string, string>, script?: string): NativeFacetInput {
+  return {
+    facet: name,
+    version,
+    variants: new Map(
+      Object.entries(variants).map(([adapter, pkg]) => [adapter, variant(adapter, pkg, version, script)]),
+    ),
+  }
+}
+
+/** A host whose "settings" is one JSON list of enabled plugin names beside the project. */
+function host(name: string, hooks: { onPlan?: () => void } = {}): Adapter {
+  const settings = () => join(checkout, `.${name}-settings.json`)
+  return {
+    apiVersion: ADAPTER_API_VERSION,
+    name,
+    assets: false,
+    mcpServers: false,
+    buildAssetMetadata: () => ({ ok: true, data: {} }),
+    plugins: {
+      readManifest(files: readonly NativeManifestFile[]) {
+        const file = files.find((candidate) => candidate.path === 'plugin.json')
+        const parsed = JSON.parse(new TextDecoder().decode(file?.contents)) as { name: string; version: string }
+        return { ok: true, data: { identity: parsed.name, version: parsed.version } }
+      },
+      async planRegistration(request) {
+        hooks.onPlan?.()
+        const state = inspectFileState(settings())
+        if (!state.ok) throw new Error('unreadable')
+        const current: string[] =
+          state.state.kind === 'regular-file' ? JSON.parse(new TextDecoder().decode(state.state.contents)) : []
+        const previous = request.previousPlugins.map((target) => target.name).sort()
+        const wanted = request.desiredPlugins.map((target) => target.name).sort()
+        if (current.length > 0 && JSON.stringify([...current].sort()) !== JSON.stringify(previous)) {
+          return { ok: false, failure: { code: 'unsupported-object', path: settings(), detail: 'foreign entries' } }
+        }
+        if (JSON.stringify(current) === JSON.stringify(wanted)) return { ok: true, action: { kind: 'unchanged' } }
+        const mutation: FileMutation = {
+          kind: 'write',
+          path: settings(),
+          boundary: checkout,
+          expected: state.state,
+          contents: enc(JSON.stringify(wanted)),
+        }
+        return { ok: true, action: { kind: 'mutate', mutations: [mutation] } }
+      },
+    },
+  }
+}
+
+function options(over: Partial<PlanNativePluginsOptions> & Pick<PlanNativePluginsOptions, 'adapters' | 'desired'>) {
+  return {
+    checkout,
+    receiptsDir: receipts,
+    load: loadNativeReceipt(nativeReceiptPath(receipts, checkout), checkout) as NativeReceiptLoad,
+    approval: { activation: true },
+    newMarker: () => 'marker-1',
+    ...over,
+  } satisfies PlanNativePluginsOptions
+}
+
+function run(action: FileMutationAction): void {
+  if (action.kind === 'unchanged') return
+  for (const mutation of action.mutations) {
+    if (mutation.kind === 'delete') {
+      rmSync(mutation.path)
+      continue
+    }
+    mkdirSync(dirname(mutation.path), { recursive: true })
+    writeFileSync(mutation.path, mutation.contents)
+    if (mutation.mode !== undefined) chmodSync(mutation.path, mutation.mode)
+  }
+}
+
+async function plan(over: Parameters<typeof options>[0]): Promise<NativePluginPlan> {
+  const result = await planNativePlugins(options(over))
+  if (!result.ok) throw new Error(`plan failed: ${JSON.stringify(result.failure)}`)
+  return result.plan
+}
+
+function snapshot(dir: string): string {
+  const out: string[] = []
+  const visit = (d: string) => {
+    for (const entry of readdirSync(d, { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1))) {
+      const p = join(d, entry.name)
+      if (entry.isDirectory()) visit(p)
+      else out.push(`${p}:${statSync(p).mode}:${readFileSync(p, 'utf8')}`)
+    }
+  }
+  visit(dir)
+  return out.join('\n')
+}
+
+const claude = () => host('claude-code')
+const codex = () => host('codex')
+
+describe('install and selection', () => {
+  test('E1: Codex selected with a Claude-only dependency is pending, claims nothing for Claude, writes nothing for it', async () => {
+    const before = snapshot(root)
+    const result = await plan({
+      adapters: [codex()],
+      desired: [facet('dep', '1.0.0', { 'claude-code': 'dep-native' })],
+    })
+    expect(result.pending).toEqual([
+      { facet: 'dep', adapter: 'claude-code', version: '1.0.0', reason: 'adapter-not-selected', retained: false },
+    ])
+    expect(result.claims).toEqual([])
+    expect(result.action).toEqual({ kind: 'unchanged' })
+    expect(snapshot(root)).toBe(before)
+  })
+
+  test('E1: selected host variant plans packages, registration and receipt; sibling variant is pending', async () => {
+    const result = await plan({
+      adapters: [codex()],
+      desired: [facet('dep', '1.0.0', { codex: 'dep-codex', 'claude-code': 'dep-claude' })],
+    })
+    expect(result.claims.map((c) => c.adapter)).toEqual(['codex'])
+    expect(result.pending.map((p) => p.adapter)).toEqual(['claude-code'])
+    if (result.action.kind !== 'mutate') throw new Error('expected mutations')
+    const paths = result.action.mutations.map((m) => m.path)
+    expect(paths.some((p) => p.includes('claude'))).toBe(false)
+    expect(paths.some((p) => p.endsWith('bin/run.sh'))).toBe(true)
+    expect(paths.at(-1)).toBe(nativeReceiptPath(receipts, checkout))
+    const bin = result.action.mutations.find((m) => m.path.endsWith('bin/run.sh'))
+    expect(bin?.kind === 'write' && bin.mode).toBe(0o755)
+    // Registration lands after the package files and before the receipt.
+    expect(paths.indexOf(join(checkout, '.codex-settings.json'))).toBeGreaterThan(
+      paths.findIndex((p) => p.endsWith('bin/run.sh')),
+    )
+  })
+
+  test('R1: declined activation approval returns before any action', async () => {
+    const result = await planNativePlugins(
+      options({
+        adapters: [codex()],
+        desired: [facet('dep', '1.0.0', { codex: 'dep-codex' })],
+        approval: { activation: false },
+      }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('approval-required')
+  })
+
+  test('conflict: an unowned file in the package path refuses the plan', async () => {
+    const base = facet('dep', '1.0.0', { codex: 'dep-codex' })
+    const first = await plan({ adapters: [codex()], desired: [base] })
+    run(first.action)
+    const added = facet('more', '1.0.0', { codex: 'more-codex' })
+    const probe = await plan({ adapters: [codex()], desired: [base, added] })
+    const target =
+      probe.action.kind === 'mutate' ? probe.action.mutations.find((m) => m.path.includes('more-codex')) : null
+    if (!target) throw new Error('missing mutation')
+    mkdirSync(dirname(target.path), { recursive: true })
+    writeFileSync(target.path, 'stranger')
+    const result = await planNativePlugins(options({ adapters: [codex()], desired: [base, added] }))
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('conflict')
+  })
+
+  test('conflict: changed bytes under an unchanged version are refused', async () => {
+    const first = await plan({ adapters: [codex()], desired: [facet('dep', '1.0.0', { codex: 'p' })] })
+    run(first.action)
+    const result = await planNativePlugins(
+      options({ adapters: [codex()], desired: [facet('dep', '1.0.0', { codex: 'p' }, 'exit 1')] }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('conflict')
+  })
+
+  test('I1: a second plan after applying is unchanged', async () => {
+    const desired = [facet('dep', '1.0.0', { codex: 'dep-codex' })]
+    const first = await plan({ adapters: [codex()], desired })
+    run(first.action)
+    const again = await plan({ adapters: [codex()], desired })
+    expect(again.action).toEqual({ kind: 'unchanged' })
+    expect(again.claims).toEqual(first.claims)
+  })
+})
+
+describe('unavailable hosts', () => {
+  async function installedBoth() {
+    const desired = [facet('dep', '1.0.0', { codex: 'dep-codex', 'claude-code': 'dep-claude' })]
+    const first = await plan({ adapters: [codex(), claude()], desired })
+    run(first.action)
+    return { desired, first }
+  }
+
+  test('R1: an unavailable host keeps its claim byte-for-byte and reports retained', async () => {
+    const { desired, first } = await installedBoth()
+    const receiptBefore = readFileSync(nativeReceiptPath(receipts, checkout), 'utf8')
+    const again = await plan({ adapters: [codex()], desired })
+    expect(again.pending).toEqual([
+      { facet: 'dep', adapter: 'claude-code', version: '1.0.0', reason: 'adapter-not-selected', retained: true },
+    ])
+    expect(again.claims).toEqual(first.claims)
+    expect(encodeNativeReceipt({ version: 1, checkout, claims: again.claims })).toBe(receiptBefore)
+    expect(again.action).toEqual({ kind: 'unchanged' })
+  })
+
+  test('R1: a changed release for an unavailable host blocks the whole operation', async () => {
+    const { first } = await installedBoth()
+    const result = await planNativePlugins(
+      options({
+        adapters: [codex()],
+        desired: [facet('dep', '1.1.0', { codex: 'dep-codex', 'claude-code': 'dep-claude' })],
+      }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure).toEqual({
+      code: 'blocked-by-unavailable-adapter',
+      retirements: [],
+      updates: [{ adapter: 'claude-code', facet: 'dep' }],
+    })
+    expect(first.claims).toHaveLength(2)
+  })
+
+  test('R1: retiring a facet that holds a claim on an unavailable host blocks everything', async () => {
+    await installedBoth()
+    const result = await planNativePlugins(options({ adapters: [codex()], desired: [] }))
+    if (result.ok) throw new Error('expected refusal')
+    if (result.failure.code !== 'blocked-by-unavailable-adapter') throw new Error('wrong failure')
+    expect(result.failure.retirements).toEqual([{ adapter: 'claude-code', facet: 'dep' }])
+  })
+
+  test('E2: a host without plugin support is pending with its own reason', async () => {
+    const plain = { ...claude(), plugins: undefined } as Adapter
+    const result = await plan({ adapters: [plain], desired: [facet('dep', '1.0.0', { 'claude-code': 'p' })] })
+    expect(result.pending[0]?.reason).toBe('adapter-missing-plugin-support')
+    expect(result.claims).toEqual([])
+  })
+})
+
+describe('removal', () => {
+  test('E3: removal deletes exactly the receipt-owned files, unregisters first, receipt last', async () => {
+    const desired = [facet('dep', '1.0.0', { codex: 'dep-codex' })]
+    const first = await plan({ adapters: [codex()], desired })
+    run(first.action)
+    const removal = await plan({ adapters: [codex()], desired: [] })
+    if (removal.action.kind !== 'mutate') throw new Error('expected mutations')
+    const kinds = removal.action.mutations.map((m) => `${m.kind}:${m.path.replace(checkout, '')}`)
+    expect(kinds[0]).toBe('write:/.codex-settings.json')
+    expect(kinds.filter((k) => k.startsWith('delete:/.facets')).length).toBe(2)
+    expect(kinds.at(-1)).toContain('delete:')
+    expect(removal.claims).toEqual([])
+  })
+
+  test('E3: an owned file with a changed mode or bytes blocks removal', async () => {
+    const first = await plan({ adapters: [codex()], desired: [facet('dep', '1.0.0', { codex: 'p' })] })
+    run(first.action)
+    const script = first.action.kind === 'mutate' ? first.action.mutations.find((m) => m.path.endsWith('run.sh')) : null
+    if (!script) throw new Error('no script')
+    chmodSync(script.path, 0o644)
+    const mode = await planNativePlugins(options({ adapters: [codex()], desired: [] }))
+    if (mode.ok) throw new Error('expected refusal')
+    expect(mode.failure.code).toBe('conflict')
+    chmodSync(script.path, 0o755)
+    writeFileSync(script.path, 'edited')
+    chmodSync(script.path, 0o755)
+    const bytes = await planNativePlugins(options({ adapters: [codex()], desired: [] }))
+    if (bytes.ok) throw new Error('expected refusal')
+    expect(bytes.failure.code).toBe('conflict')
+  })
+
+  test('E3: an update keeps unowned neighbours and retires only the old release files', async () => {
+    const first = await plan({ adapters: [codex()], desired: [facet('dep', '1.0.0', { codex: 'p' })] })
+    run(first.action)
+    writeFileSync(join(checkout, '.facets/native-plugins/codex/packages/p/stranger.txt'), 'mine')
+    const update = await plan({ adapters: [codex()], desired: [facet('dep', '1.1.0', { codex: 'p' })] })
+    if (update.action.kind !== 'mutate') throw new Error('expected mutations')
+    const deletes = update.action.mutations.filter((m) => m.kind === 'delete').map((m) => m.path)
+    expect(deletes.every((p) => !p.endsWith('stranger.txt'))).toBe(true)
+    expect(deletes.length).toBe(2)
+  })
+})
+
+describe('recovery', () => {
+  async function lostReceipt() {
+    const desired = [facet('dep', '1.0.0', { codex: 'dep-codex' })]
+    const first = await plan({ adapters: [codex()], desired })
+    run(first.action)
+    rmSync(nativeReceiptPath(receipts, checkout))
+    return desired
+  }
+  const scope = { adapters: ['codex'], facets: ['dep'] }
+
+  test('R2: a missing receipt with an active namespace refuses install and cleanup without recovery scope', async () => {
+    const desired = await lostReceipt()
+    const before = snapshot(root)
+    for (const want of [desired, []]) {
+      const result = await planNativePlugins(options({ adapters: [codex()], desired: want }))
+      if (result.ok) throw new Error('expected refusal')
+      expect(result.failure.code).toBe('recovery-required')
+    }
+    expect(snapshot(root)).toBe(before)
+  })
+
+  test('R2: an unusable receipt is treated the same as a missing one', async () => {
+    const desired = await lostReceipt()
+    writeFileSync(nativeReceiptPath(receipts, checkout), '{broken')
+    const result = await planNativePlugins(options({ adapters: [codex()], desired }))
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('recovery-required')
+  })
+
+  test('E4: explicit scope with exact files and registration rebuilds the receipt only', async () => {
+    const desired = await lostReceipt()
+    const result = await plan({ adapters: [codex()], desired, approval: { activation: false, recovery: scope } })
+    if (result.action.kind !== 'mutate') throw new Error('expected the receipt write')
+    expect(result.action.mutations.map((m) => m.path)).toEqual([nativeReceiptPath(receipts, checkout)])
+    expect(result.claims).toHaveLength(1)
+  })
+
+  test('E4: recovery adopts an unusable receipt against its exact bytes', async () => {
+    const desired = await lostReceipt()
+    writeFileSync(nativeReceiptPath(receipts, checkout), '{broken')
+    const result = await plan({ adapters: [codex()], desired, approval: { activation: false, recovery: scope } })
+    const mutation = result.action.kind === 'mutate' ? result.action.mutations[0] : null
+    expect(mutation?.kind === 'write' && mutation.expected.kind).toBe('regular-file')
+  })
+
+  test('E4: wrong mode, wrong path, missing file, wrong scope and unavailable adapter all fail', async () => {
+    const desired = await lostReceipt()
+    const base = options({ adapters: [codex()], desired, approval: { activation: false, recovery: scope } })
+    const refused = async (over: Partial<PlanNativePluginsOptions>) => {
+      const result = await planNativePlugins({ ...base, ...over })
+      if (result.ok) throw new Error('expected refusal')
+      return result.failure.code
+    }
+    expect(await refused({ adapters: [] })).toBe('recovery-refused')
+    expect(await refused({ approval: { activation: false, recovery: { adapters: [], facets: ['dep'] } } })).toBe(
+      'recovery-refused',
+    )
+    expect(await refused({ approval: { activation: false, recovery: { adapters: ['codex'], facets: [] } } })).toBe(
+      'recovery-refused',
+    )
+    const dir = join(checkout, '.facets/native-plugins/codex/packages/dep-codex')
+    const [address] = readdirSync(dir)
+    const script = join(dir, address as string, 'bin/run.sh')
+    chmodSync(script, 0o644)
+    expect(await refused({})).toBe('recovery-refused')
+    chmodSync(script, 0o755)
+    writeFileSync(join(dir, address as string, 'extra.txt'), 'unproven')
+    expect(await refused({})).toBe('recovery-refused')
+    rmSync(join(dir, address as string, 'extra.txt'))
+    expect((await planNativePlugins(base)).ok).toBe(true)
+    rmSync(script)
+    expect(await refused({})).toBe('recovery-refused')
+  })
+
+  test('E4: registration evidence that differs refuses recovery before any action', async () => {
+    const desired = await lostReceipt()
+    rmSync(join(checkout, '.codex-settings.json'))
+    const result = await planNativePlugins(
+      options({ adapters: [codex()], desired, approval: { activation: false, recovery: scope } }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.failure.code).toBe('recovery-refused')
+  })
+
+  test('R3: recovery approval does not activate a claim it did not recover', async () => {
+    const desired = await lostReceipt()
+    const both = [facet('dep', '1.0.0', { codex: 'dep-codex' }), facet('other', '1.0.0', { 'claude-code': 'o' })]
+    const result = await planNativePlugins(
+      options({
+        adapters: [codex(), claude()],
+        desired: both,
+        approval: { activation: false, recovery: scope },
+      }),
+    )
+    if (result.ok) throw new Error('expected refusal')
+    if (result.failure.code !== 'approval-required') throw new Error(result.failure.code)
+    expect(result.failure.candidates.map((c) => c.facet)).toEqual(['other'])
+    expect(desired).toHaveLength(1)
+  })
+})
+
+describe('replan at apply', () => {
+  test('L1: a document changed after planning is planned against its new state', async () => {
+    const desired = [facet('dep', '1.0.0', { codex: 'dep-codex' })]
+    const adapter = codex()
+    const first = await plan({ adapters: [adapter], desired })
+    const stale =
+      first.action.kind === 'mutate'
+        ? first.action.mutations.find((m) => m.path.endsWith('.codex-settings.json'))
+        : null
+    expect(stale?.kind === 'write' && stale.expected.kind).toBe('absent')
+    // Another planner (MCP) wrote the same document first.
+    writeFileSync(join(checkout, '.codex-settings.json'), '[]')
+    const replanned = await replanNativeRegistrations(first, [adapter])
+    if (!replanned.ok) throw new Error(JSON.stringify(replanned.failure))
+    const fresh =
+      replanned.plan.action.kind === 'mutate'
+        ? replanned.plan.action.mutations.find((m) => m.path.endsWith('.codex-settings.json'))
+        : null
+    expect(fresh?.kind === 'write' && fresh.expected.kind).toBe('regular-file')
+    // Packages and receipt are unchanged from the first plan.
+    expect(replanned.plan.parts.packages).toBe(first.parts.packages)
+    expect(replanned.plan.parts.receipt).toBe(first.parts.receipt)
+  })
+
+  test('L1: replan refuses when the adapter has gone', async () => {
+    const first = await plan({ adapters: [codex()], desired: [facet('dep', '1.0.0', { codex: 'p' })] })
+    const replanned = await replanNativeRegistrations(first, [])
+    expect(replanned.ok).toBe(false)
+  })
+})

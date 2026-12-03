@@ -312,6 +312,65 @@ describe('verifyAdapter — ordered checks', () => {
     )
   })
 
+  const BASE = `buildAssetMetadata() {}, assets: { async planInstall() {}, async planRemoval() {} }, mcpServers: false`
+
+  test('E1: absent native capability verifies', async () => {
+    await withBundle(
+      `export default { name: 'loose', apiVersion: '${ADAPTER_API_VERSION}', ${BASE} }`,
+      async (path) => {
+        const result = await verifyAdapter(path)
+        if (!result.ok) expect.unreachable()
+        expect(result.verified.adapter.plugins).toBeUndefined()
+      },
+    )
+  })
+
+  test('E1: a complete optional native capability verifies without being invoked', async () => {
+    await withBundle(
+      `export default { name: 'native', apiVersion: '${ADAPTER_API_VERSION}', ${BASE},
+       plugins: { readManifest() { throw new Error('invoked') }, async planRegistration() { throw new Error('invoked') } } }`,
+      async (path) => {
+        const result = await verifyAdapter(path)
+        if (!result.ok) expect.unreachable()
+        expect(typeof result.verified.adapter.plugins?.planRegistration).toBe('function')
+      },
+    )
+  })
+
+  test('E1: planRegistration set to a string fails as invalid-capability', async () => {
+    await withBundle(
+      `export default { name: 'stringy', apiVersion: '${ADAPTER_API_VERSION}', ${BASE},
+       plugins: { readManifest() {}, planRegistration: 'yes' } }`,
+      async (path) => {
+        const result = await verifyAdapter(path)
+        if (result.ok) expect.unreachable()
+        if (result.failure.kind !== 'invalid-capability') expect.unreachable()
+        expect(result.failure.adapter).toBe('stringy')
+        expect(result.failure.detail).toContain('plugins.planRegistration')
+      },
+    )
+  })
+
+  test('E1: missing readManifest, false, null and throwing plugins fail as invalid-capability', async () => {
+    for (const plugins of [
+      '{ async planRegistration() {} }',
+      'false',
+      'null',
+      '"native"',
+      'undefined, get plugins() { throw new Error("hostile") }',
+    ]) {
+      const field = plugins.startsWith('undefined,') ? plugins.slice('undefined, '.length) : `plugins: ${plugins}`
+      await withBundle(
+        `export default { name: 'bad', apiVersion: '${ADAPTER_API_VERSION}', ${BASE}, ${field} }`,
+        async (path) => {
+          const result = await verifyAdapter(path)
+          if (result.ok) expect.unreachable()
+          expect(result.failure.kind).toBe('invalid-capability')
+        },
+      )
+    }
+  })
+
   test('incompatible bundle with throwing methods never invokes them', async () => {
     // The fixture's methods throw; classification must happen before any
     // method access could matter. Reaching a structured failure (rather
