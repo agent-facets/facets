@@ -3,7 +3,7 @@ import type { Adapter } from '@agent-facets/adapter'
 import type { LockfileSource, SupportedLockfileFacet } from '@agent-facets/protocol'
 import { verifyGitOneCheck } from '@agent-facets/protocol'
 import { runBuildPipeline } from '../../build/pipeline.ts'
-import { type CacheIdentity, cachePutVerified, readCachedIntegrity } from '../../cache/index.ts'
+import { type CacheIdentity, cachePutVerified } from '../../cache/index.ts'
 import { cloneFacetGitSource } from '../../sources/facet/resolve-git.ts'
 import type { Source } from '../../sources/facet/types.ts'
 import { cloneFailureToRunInstall } from '../clone-failure.ts'
@@ -56,7 +56,12 @@ export async function resolveGitFacet(args: ResolveGitFacetArgs): Promise<Resolv
    * commit is pinned.
    */
   type Acquisition =
-    | { kind: 'audited-hit'; dir: string; locked: SupportedLockfileFacet }
+    | {
+        kind: 'audited-hit'
+        dir: string
+        locked: SupportedLockfileFacet
+        fileHashes: Readonly<Record<string, string>>
+      }
     | { kind: 'cloned'; dir: string; commit: string }
 
   let acquisition: Acquisition | undefined
@@ -81,7 +86,12 @@ export async function resolveGitFacet(args: ResolveGitFacetArgs): Promise<Resolv
     }
     if (lookup.kind === 'hit') {
       // No cleanup — cache entries are durable.
-      acquisition = { kind: 'audited-hit', dir: lookup.slotPath, locked: effectiveLocked }
+      acquisition = {
+        kind: 'audited-hit',
+        dir: lookup.slotPath,
+        locked: effectiveLocked,
+        fileHashes: lookup.fileHashes,
+      }
     }
   }
 
@@ -112,8 +122,8 @@ export async function resolveGitFacet(args: ResolveGitFacetArgs): Promise<Resolv
     // on a hit, the build's own map on a fresh clone.
     let nativeExpected: NativeSourceExpectation | undefined
     if (acquisition.kind === 'audited-hit') {
-      const sidecar = readCachedIntegrity(sourceDir)
-      nativeExpected = sidecar === null ? undefined : { hashes: sidecar.assets }
+      // The map captured by the audit itself; the sidecar is never reread.
+      nativeExpected = { hashes: acquisition.fileHashes }
       // An audited hit already proved the slot reproduces the locked
       // integrity, so the locked identity carries forward in both modes.
       const { locked } = acquisition

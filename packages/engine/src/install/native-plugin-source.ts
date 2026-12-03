@@ -27,7 +27,10 @@
  * Contract:
  * R1. `expected.hashes` maps canonical inner-archive paths to authenticated
  *     `sha256:` hashes and must cover `facet.json` and every declared file.
- * E1. A facet without `plugins` yields an empty map.
+ * E1. A facet without `plugins` yields an empty map, unless the authenticated
+ *     hashes carry `plugins/` entries: then the on-disk manifest must still be
+ *     the authenticated bytes and equal the loaded manifest, so a native
+ *     package swapped for a loose-only one is refused, never read as legacy.
  * E2. Success yields, per adapter, the declared files sorted by path with
  *     exact bytes and declared mode.
  * I1. The result is identical for local, git, cold and warm registry reads of
@@ -46,6 +49,7 @@ import {
   type FacetManifest,
   PLUGINS_DIRECTORY,
   planArchiveEntries,
+  validateFacetManifest,
 } from '@agent-facets/protocol'
 
 /** One verified payload file, relative to `plugins/<adapter>/`. */
@@ -147,10 +151,14 @@ export function readNativeVariants(
   expected: NativeSourceExpectation,
 ): ReadNativeVariantsResult {
   const plugins = manifest.plugins
-  if (plugins === undefined) return { ok: true, variants: new Map() }
+  const authenticatedNative = Object.keys(expected.hashes).some((path) => path.startsWith(`${PLUGINS_DIRECTORY}/`))
+  // Legacy and loose-only loads acquire no native prerequisite.
+  if (plugins === undefined && !authenticatedNative) return { ok: true, variants: new Map() }
 
-  const planned = planArchiveEntries(manifest)
-  if (!planned.ok) return { ok: false, errors: planned.errors }
+  if (plugins !== undefined) {
+    const planned = planArchiveEntries(manifest)
+    if (!planned.ok) return { ok: false, errors: planned.errors }
+  }
 
   // The declaration (including `executables`) must be the authenticated bytes.
   const manifestHash = expected.hashes[FACET_MANIFEST_FILE]
@@ -170,18 +178,21 @@ export function readNativeVariants(
       observedManifestHash,
     )
   }
-  let onDisk: unknown
-  try {
-    onDisk = (JSON.parse(new TextDecoder().decode(manifestRead.bytes)) as { plugins?: unknown }).plugins
-  } catch {
-    return fail(FACET_MANIFEST_FILE, 'Manifest is not valid JSON.', 'valid JSON', 'unparseable')
+  // The whole validated on-disk manifest (not just `plugins`) must be the
+  // object loadFacetContent saw, so a different cache winner is refused.
+  const onDisk = validateFacetManifest(manifestRead.bytes)
+  if (!onDisk.ok) {
+    return fail(FACET_MANIFEST_FILE, 'Manifest is not a valid facet manifest.', 'a valid manifest', 'invalid')
   }
-  if (canonicalJson(onDisk) !== canonicalJson(plugins)) {
+  if (canonicalJson(onDisk.data) !== canonicalJson(manifest)) {
+    return fail(FACET_MANIFEST_FILE, 'Loaded manifest differs from the verified manifest.', 'same', 'differs')
+  }
+  if (plugins === undefined) {
     return fail(
-      `${FACET_MANIFEST_FILE}.plugins`,
-      'Loaded plugins differ from the verified manifest.',
-      'same',
-      'differs',
+      FACET_MANIFEST_FILE,
+      'Authenticated hashes carry native files the manifest does not declare.',
+      'plugins declared',
+      'none',
     )
   }
 

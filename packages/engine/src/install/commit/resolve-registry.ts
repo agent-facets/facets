@@ -1,5 +1,5 @@
 import type { FacetManifest, SupportedLockfileFacet, VersionSpec } from '@agent-facets/protocol'
-import { cacheGet, evictCacheSlot, readCachedIntegrity } from '../../cache/index.ts'
+import { cacheGet, evictCacheSlot } from '../../cache/index.ts'
 import { describeVersionSpec } from '../../registry/describe.ts'
 import { getRegistryBaseUrl } from '../../registry/index.ts'
 import type { RegistryMetadata } from '../../registry/types.ts'
@@ -209,32 +209,30 @@ export async function resolveRegistryFacet(args: ResolveRegistryFacetArgs): Prom
   if (!result.ok) {
     return { ok: false, failure: chainFailureToRunInstall(facetName, result) }
   }
+  // The whole authenticated result is swapped together on any refetch.
+  let materialized = result
   onLog(() => `[verbose]   materialized ${facetName}@${exactVersion} from ${result.slotPath}`)
   if (!lookup.hit) {
     onLog(() => `[verbose]   downloaded + cached ${facetName}@${exactVersion}`)
   }
 
   // Finalize from the verified slot.
-  let slotPath = result.slotPath
+  let slotPath = materialized.slotPath
   let content = await loadFacetContent(facetName, slotPath, onStage)
   if (!content.ok) return content
 
-  // Native payloads are read from the audited slot against the sidecar's
-  // authenticated hashes; the extracted files' mode bits are never consulted.
-  // A slot that passed its audit but still yields no verified variant (for
-  // example a symlinked payload, which the audit's hashing follows) is not
-  // trusted: a cache hit evicts it and refetches once as a miss, and with the
-  // registry unreachable that is a REGISTRY_ERROR, never tampered bytes.
-  const readNative = (dir: string, manifest: FacetManifest) => {
-    const sidecar = readCachedIntegrity(dir)
-    return sidecar === null
-      ? ({
-          ok: false,
-          errors: [{ path: dir, message: 'cache sidecar is unreadable', expected: 'sidecar', actual: 'missing' }],
-        } as const)
-      : readNativeVariants(dir, manifest, { hashes: sidecar.assets })
-  }
-  let native = readNative(slotPath, content.manifest)
+  // Native payloads are read from the slot against the per-file hashes the
+  // chain itself authenticated (the audited sidecar of this very hit, or the
+  // verified download on a miss) and carried in the result; the sidecar is
+  // never reread, so a different cache writer's coherent slot cannot lend its
+  // bytes or declaration to this caller's lock. A slot that passed its audit
+  // but still yields no verified variant (for example a symlinked payload,
+  // which the audit's hashing follows) is not trusted: a cache hit evicts it
+  // and refetches once as a miss, and with the registry unreachable that is a
+  // REGISTRY_ERROR, never tampered bytes.
+  const readNative = (dir: string, manifest: FacetManifest, hashes: Readonly<Record<string, string>>) =>
+    readNativeVariants(dir, manifest, { hashes })
+  let native = readNative(slotPath, content.manifest, materialized.fileHashes)
   if (!native.ok && lookup.hit) {
     onLog(
       () =>
@@ -249,11 +247,12 @@ export async function resolveRegistryFacet(args: ResolveRegistryFacetArgs): Prom
     if (!refetched.ok) {
       return { ok: false, failure: chainFailureToRunInstall(facetName, refetched) }
     }
+    materialized = refetched
     slotPath = refetched.slotPath
     const reloaded = await loadFacetContent(facetName, slotPath, onStage)
     if (!reloaded.ok) return reloaded
     content = reloaded
-    native = readNative(slotPath, reloaded.manifest)
+    native = readNative(slotPath, reloaded.manifest, materialized.fileHashes)
   }
   if (!native.ok) {
     return { ok: false, failure: { code: 'BUILD_FAILED', facet: facetName, errors: native.errors } }
@@ -286,7 +285,7 @@ export async function resolveRegistryFacet(args: ResolveRegistryFacetArgs): Prom
       : {
           source: { kind: 'registry' as const, registry: getRegistryBaseUrl() },
           version: exactVersion,
-          integrity: result.integrity,
+          integrity: materialized.integrity,
         }
 
   return {

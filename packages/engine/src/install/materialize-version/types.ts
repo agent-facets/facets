@@ -66,7 +66,13 @@ export type MaterializeVersionInput = LockedHit | ConfirmingHit | LockedMiss | C
  *     failed on downloaded content.
  */
 export type MaterializeVersionResult =
-  | { ok: true; slotPath: string; integrity: string }
+  | {
+      ok: true
+      slotPath: string
+      integrity: string
+      /** Authenticated per-file hashes of the audited hit (sidecar) or the verified download. */
+      fileHashes: Readonly<Record<string, string>>
+    }
   | { ok: false; code: 'lockfile-mismatch'; slotPath: string; expected: string; observed: string }
   | { ok: false; code: 'confirmation-mismatch'; expected: string; observed: string }
   | { ok: false; code: 'cache-tampered' }

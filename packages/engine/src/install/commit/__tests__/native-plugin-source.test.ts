@@ -15,6 +15,12 @@
  * I2. Undeclared files beside a payload are never listed, read or yielded.
  * L1. The recomputed native digest equals `computeNativeDigest` over the
  *     authenticated hashes; a flipped executable flag breaks it.
+ * R3. Native reads use the per-file hashes captured by the audit (registry hit,
+ *     Git hit) and never a sidecar reread: a different, coherent cache writer's
+ *     payload or declaration, or a native-to-loose replacement, is refused.
+ * R4. The entire validated on-disk manifest must equal the loaded one, and a
+ *     map with `plugins/` entries is verified even for a manifest with no
+ *     plugins; legacy maps without native entries need nothing.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
@@ -386,5 +392,150 @@ describe('source parity and warm-cache tamper (I1, R2)', () => {
     })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.failure.code).toBe('REGISTRY_ERROR')
+  })
+})
+
+describe('authenticated snapshot binding (R3, R4)', () => {
+  const OTHER_FILES = { 'bin/run.sh': '#!/bin/sh\necho other\n', 'plugin.json': '{"n":9}\n' }
+
+  async function builtVariant(name: string, files: Record<string, string>, facetJson = FACET_JSON) {
+    const dir = join(root, name)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'facet.json'), facetJson)
+    for (const [path, body] of Object.entries(files)) {
+      const target = join(dir, 'plugins/claude', path)
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, body)
+    }
+    const built = await runBuildPipeline(dir, [])
+    if (!built.ok) throw new Error(JSON.stringify(built))
+    return { dir, built }
+  }
+  type Variant = Awaited<ReturnType<typeof builtVariant>>
+
+  function putSlot(kind: 'registry' | 'git', variant: Variant) {
+    const id = { kind, name: NAME, version: '1.0.0' } as const
+    const put = cachePutVerified(
+      id,
+      variant.dir,
+      { integrity: variant.built.integrity, fileHashes: variant.built.fileHashes },
+      variant.built.integrity,
+      NAME,
+    )
+    if (!put.ok) throw new Error('put failed')
+  }
+
+  /** Swap the slot for a coherent one (own bytes + sidecar) from another source. */
+  function replaceSlot(kind: 'registry' | 'git', replacement: Variant) {
+    evictCacheSlot(cachePath({ kind, name: NAME, version: '1.0.0' }))
+    putSlot(kind, replacement)
+  }
+
+  async function looseVariant() {
+    const dir = join(root, 'loose')
+    mkdirSync(join(dir, 'skills/s'), { recursive: true })
+    writeFileSync(
+      join(dir, 'facet.json'),
+      JSON.stringify({ name: NAME, version: '1.0.0', skills: { s: { description: 's skill' } } }),
+    )
+    writeFileSync(join(dir, 'skills/s/SKILL.md'), '# s\n')
+    const built = await runBuildPipeline(dir, [])
+    if (!built.ok) throw new Error(JSON.stringify(built))
+    return { dir, built }
+  }
+
+  const gitArgs = (integrity: string, onStage: (event: never) => void = () => {}) => ({
+    facetName: NAME,
+    source: { kind: 'git', url: 'file:///nonexistent' } as never,
+    adapters: [],
+    effectiveLocked: {
+      version: '1.0.0',
+      integrity,
+      source: { kind: 'git', url: 'file:///nonexistent', commit: 'a'.repeat(40) },
+      assets: [],
+    } as never,
+    onStage: onStage as never,
+    onLog: () => {},
+  })
+
+  /** Runs `swap` once, at the first `load` stage: after the audit, before the native read. */
+  function swapAtLoad(swap: () => void) {
+    const state = { swapped: false }
+    const onStage = (event: { kind: string; stage?: string }) => {
+      if (event.kind === 'facet-stage' && event.stage === 'load' && !state.swapped) {
+        state.swapped = true
+        swap()
+      }
+    }
+    return { state, onStage }
+  }
+
+  test('R3: a coherent different registry winner swapped in after the audit is refused', async () => {
+    const first = await builtVariant('first', FILES)
+    const other = await builtVariant('other', OTHER_FILES)
+    const integrity = await seedRegistrySlot(first.built.archiveBytes, NAME, '1.0.0')
+    const { state, onStage } = swapAtLoad(() => replaceSlot('registry', other))
+    const result = await resolveRegistryFacet({
+      facetName: NAME,
+      source: { kind: 'registry', name: NAME, version: { kind: 'exact', version: '1.0.0' } } as never,
+      version: {
+        kind: 'locked',
+        entry: lockedEntry(integrity, { kind: 'registry', registry: 'http://127.0.0.1:9' }),
+      },
+      onStage: onStage as never,
+      onLog: () => {},
+    }).catch(() => ({ ok: false as const }))
+    expect(state.swapped).toBe(true)
+    expect(result.ok).toBe(false)
+  })
+
+  test('R3: a coherent different Git winner swapped in after the audit is refused', async () => {
+    const first = await builtVariant('gfirst', FILES)
+    const other = await builtVariant('gother', OTHER_FILES)
+    putSlot('git', first)
+    const { state, onStage } = swapAtLoad(() => replaceSlot('git', other))
+    const result = await resolveGitFacet(gitArgs(first.built.integrity, onStage))
+    expect(state.swapped).toBe(true)
+    expect(result.ok).toBe(false)
+  })
+
+  test('R3: a native Git slot replaced by a loose-only slot is detected, not read as legacy', async () => {
+    const first = await builtVariant('nfirst', FILES)
+    const replacement = await looseVariant()
+    putSlot('git', first)
+    const { state, onStage } = swapAtLoad(() => replaceSlot('git', replacement))
+    const result = await resolveGitFacet(gitArgs(first.built.integrity, onStage))
+    expect(state.swapped).toBe(true)
+    expect(result.ok).toBe(false)
+  })
+
+  test('E1: unswapped native and loose-only Git warm hits still resolve with the audited map', async () => {
+    const first = await builtVariant('okfirst', FILES)
+    putSlot('git', first)
+    const native = await resolveGitFacet(gitArgs(first.built.integrity))
+    if (!native.ok) throw new Error(JSON.stringify(native.failure))
+    expect(native.value.native.get('claude')?.files.map((f) => f.mode)).toEqual([0o755, 0o644])
+    const legacy = await looseVariant()
+    replaceSlot('git', legacy)
+    const plain = await resolveGitFacet(gitArgs(legacy.built.integrity))
+    if (!plain.ok) throw new Error(JSON.stringify(plain.failure))
+    expect(plain.value.native.size).toBe(0)
+  })
+
+  test('R4: native entries are verified against a manifest with no plugins; legacy maps are not', () => {
+    const dir = mkSource(join(root, 'src'))
+    const bare = { name: NAME, version: '1.0.0' } as unknown as FacetManifest
+    expect(readNativeVariants(dir, bare, { hashes: hashesFor(dir) }).ok).toBe(false)
+    const legacyHashes = { 'facet.json': hashesFor(dir)['facet.json'] as string }
+    expect(readNativeVariants(dir, bare, { hashes: legacyHashes }).ok).toBe(true)
+  })
+
+  test('R4: any difference between the validated on-disk manifest and the loaded one is refused', () => {
+    const withDescription = JSON.stringify({ name: NAME, version: '1.0.0', description: 'other', plugins: PLUGINS })
+    const dir = mkSource(join(root, 'src'), {}, withDescription)
+    // Authenticated hash matches the on-disk bytes; the loaded manifest is the old object.
+    expect(readNativeVariants(dir, manifest(), { hashes: hashesFor(dir, withDescription) }).ok).toBe(false)
+    const same = { ...manifest(), description: 'other' } as unknown as FacetManifest
+    expect(readNativeVariants(dir, same, { hashes: hashesFor(dir, withDescription) }).ok).toBe(true)
   })
 })

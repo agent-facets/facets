@@ -14,7 +14,7 @@ import type { ConfirmingHit, LockedHit, MaterializeVersionResult } from './types
  */
 
 export function handleLockedHit(input: LockedHit): MaterializeVersionResult {
-  return auditInput(input, (audit) => {
+  return auditInput(input, (audit, fileHashes) => {
     // Lockfile comparison: audited integrity must equal locked
     // integrity. Catches a coordinated rewrite of cache bytes AND
     // sidecar, and enforces registry immutability client-side. A
@@ -29,12 +29,12 @@ export function handleLockedHit(input: LockedHit): MaterializeVersionResult {
       }
     }
 
-    return { ok: true, slotPath: input.slotPath, integrity: audit.integrity }
+    return { ok: true, slotPath: input.slotPath, integrity: audit.integrity, fileHashes }
   })
 }
 
 export function handleConfirmingHit(input: ConfirmingHit): MaterializeVersionResult {
-  return auditInput(input, (audit) => {
+  return auditInput(input, (audit, fileHashes) => {
     // Integrity confirmation: audited integrity must equal the
     // registry's published canonical fingerprint (Check A semantics —
     // a lockfile entry is never created on trust).
@@ -47,13 +47,16 @@ export function handleConfirmingHit(input: ConfirmingHit): MaterializeVersionRes
       }
     }
 
-    return { ok: true, slotPath: input.slotPath, integrity: audit.integrity }
+    return { ok: true, slotPath: input.slotPath, integrity: audit.integrity, fileHashes }
   })
 }
 
 function auditInput(
   input: LockedHit | ConfirmingHit,
-  onSuccess: (audit: Extract<CacheAuditResult, { ok: true }>) => MaterializeVersionResult,
+  onSuccess: (
+    audit: Extract<CacheAuditResult, { ok: true }>,
+    fileHashes: Readonly<Record<string, string>>,
+  ) => MaterializeVersionResult,
 ): MaterializeVersionResult {
   const sidecar = readCachedIntegrity(input.slotPath)
   if (sidecar === null) {
@@ -69,5 +72,7 @@ function auditInput(
     return { ok: false, code: 'cache-tampered' }
   }
 
-  return onSuccess(audit)
+  // The sidecar the audit just verified: later native reads use this map,
+  // never a second sidecar read.
+  return onSuccess(audit, { ...sidecar.assets })
 }

@@ -88,5 +88,5 @@ export async function handleMiss(input: LockedMiss | ConfirmingMiss): Promise<Ma
     }
   }
 
-  return { ok: true, slotPath: putResult.path, integrity: computedIntegrity }
+  return { ok: true, slotPath: putResult.path, integrity: computedIntegrity, fileHashes: { ...archive.fileHashes } }
 }
