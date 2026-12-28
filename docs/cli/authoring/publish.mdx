@@ -9,7 +9,7 @@ description: Verify and upload a built facet
 facet publish [directory] [--strict]
 ```
 
-Reads the built `.facet` archive from `dist/`, re-verifies it, and uploads it to the registry. Publish never builds on its own: [`facet build`](/cli/authoring/build) is the only producer of an archive.
+Verifies and uploads a built `.facet` archive from `dist/`. In a terminal, publish may offer to build or rebuild the artifact.
 
 The credential is resolved first, then the source manifest is validated, then the archive is verified immediately before upload. The name and version addressing the upload come from the verified artifact, not from a separate read of the source manifest.
 
@@ -23,7 +23,7 @@ facet publish ./cowsay
 ## Flags
 
 <ResponseField name="--strict" type="boolean">
-  Require an existing artifact that matches the current manifest and declared source files. The CLI validates the source without writing to `dist/` and refuses to upload if the source cannot be built or differs from the artifact. Run `facet build` first. Without this flag, existing publish behavior is unchanged.
+  Require an existing artifact matching the current manifest and declared source files. Validate the source without replacing the artifact, and refuse to upload if validation fails or the source differs.
 </ResponseField>
 
 ## Exit codes
@@ -48,9 +48,22 @@ Registry errors are shown verbatim.
 
 ## Details
 
+### CI
+
+Pin an exact CLI release that supports `--strict` before using it in CI. Older versions silently ignore unknown flags, so check the selected executable as an additional guard before publishing:
+
+```sh
+# Set FACET_CLI_VERSION to an exact release known to support --strict.
+npm install -g "agent-facets@${FACET_CLI_VERSION:?Set an exact CLI version}"
+facet --version
+facet publish --help | grep -F -- --strict >/dev/null || exit 1
+facet build
+facet publish --strict
+```
+
 ### Drift
 
-When the archive's embedded manifest disagrees with the current source, publish distinguishes two cases and, in a terminal, asks what to do:
+Without `--strict`, when the archive's embedded manifest disagrees with the current source, publish distinguishes the following cases and, in a terminal, asks what to do:
 
 - **Missing artifact**: offers to build the current source. Declining exits non-zero without contacting the registry.
 - **Content drift**: same name and version, different content. Rebuild and publish, or publish the existing artifact unchanged.
@@ -58,7 +71,7 @@ When the archive's embedded manifest disagrees with the current source, publish 
 
 Publishing an older artifact as is exists for a real workflow: you built `v0.1.0` elsewhere, copied the archive here, and have since started editing `facet.json` for the next version.
 
-Without a terminal nothing is prompted. A missing artifact fails, and both drift classes warn on stderr and upload the existing artifact. For a strict rebuild, run `facet build` and `facet publish` as two commands.
+Without `--strict` and without a terminal, nothing is prompted. A missing artifact fails, and both drift classes warn on stderr and upload the existing artifact. Changes to declared source files that do not change the manifest are not detected; use `facet build` followed by `facet publish --strict` to check them.
 
 The decision semantics are specified in [Publish](/specification/publish#when-the-built-artifact-is-missing).
 
