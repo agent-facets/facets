@@ -36,6 +36,7 @@ export type { PublishArgs, PublishResult } from './publish.ts'
 export { publishFacetVersion } from './publish.ts'
 export { MAX_REGISTRY_METADATA_SPECIFIERS, resolveRegistryMetadataBatch } from './resolve-metadata.ts'
 export type { RegistryError, RegistryMetadata, RegistryResult, RegistrySpec } from './types.ts'
+export { verifyPublishSource } from './verify-publish-source.ts'
 export type { RegistryOwner, RegistryVersionDetails } from './version-details.ts'
 export { fetchRegistryVersionDetails } from './version-details.ts'
 export type {
