@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { publishCommand } from '../commands/publish/index.ts'
 import { type Command, commands, findShortFlagCollisions } from '../commands.ts'
 import { run } from '../run.ts'
 
@@ -25,6 +26,15 @@ function captureRegistry(flags?: Command['flags']): {
   }
   return { registry, captured: () => seen }
 }
+
+describe('run — publish flags', () => {
+  test('--strict is boolean and does not consume the target directory', async () => {
+    const { registry, captured } = captureRegistry(publishCommand.flags)
+    await run(['demo', '--strict', 'my-facet'], registry)
+    expect(captured()?.flags.strict).toBe(true)
+    expect(captured()?.args).toEqual(['my-facet'])
+  })
+})
 
 describe('run — array flags', () => {
   test('repeated array flag collects into string[]', async () => {

@@ -2,13 +2,16 @@ import {
   createRegistryClient,
   detectManifestDrift,
   discoverBuiltArtifacts,
+  loadInstalledAdapters,
   loadManifest,
   publishFacetVersion,
   resolveRegistryCredential,
+  runBuildPipeline,
   uncappedGunzip,
 } from '@agent-facets/engine'
 import { type ArchiveVerificationFailure, type FacetManifest, validateFacetArchive } from '@agent-facets/protocol'
 import type { Command } from '../../commands.ts'
+import { buildFailureMessages, describeInstalledAdapterFailure } from '../../util/adapter-install-errors.ts'
 import { writeCliError } from '../../util/errors.ts'
 import { canPromptInteractively } from '../../util/interactive.ts'
 import { translateEngineRegistryError } from '../../util/registry-errors.ts'
@@ -49,7 +52,10 @@ export const publishCommand: Command = {
   description: 'Publish a facet to the registry',
   usage: '[directory]',
   implemented: true,
-  run: async (args, _flags) => {
+  flags: {
+    strict: { type: 'boolean', description: 'Require the built artifact to match the current source' },
+  },
+  run: async (args, flags) => {
     // (a) Resolve target directory.
     const resolved = await resolveTargetDir(args[0], { mustExist: true, facetMustExist: true })
     if (!resolved.ok) {
@@ -103,7 +109,15 @@ export const publishCommand: Command = {
     //     it relates to the current source. discovery is narrowed to
     //     'none' | 'single' at this point — the 'multiple' branch
     //     above already returned.
-    const distBytes = await pickBytesToPublish(discovery, sourceManifest, projectRoot)
+    // Strict mode never prompts or silently selects an older artifact.
+    if (flags.strict === true && discovery.state === 'none') {
+      writeCliError({ what: 'no built artifact', fix: 'run `facet build` before `facet publish --strict`' })
+      return 1
+    }
+    const distBytes =
+      flags.strict === true && discovery.state === 'single'
+        ? await readBytes(discovery.path)
+        : await pickBytesToPublish(discovery, sourceManifest, projectRoot)
     if (distBytes === null) {
       // The picker emitted any required user-facing message and chose
       // to abort. Exit non-zero.
@@ -125,6 +139,30 @@ export const publishCommand: Command = {
       return 1
     }
     const { facetManifest } = verified.data
+
+    if (flags.strict === true) {
+      const loaded = await loadInstalledAdapters()
+      if (!loaded.ok) {
+        for (const failure of loaded.failures) writeCliError(describeInstalledAdapterFailure(failure))
+        return 1
+      }
+      const current = await runBuildPipeline(projectRoot, loaded.adapters)
+      if (!current.ok) {
+        writeCliError({
+          what: 'cannot verify current source against the built artifact',
+          detail: buildFailureMessages(current).join('\n'),
+          fix: 'fix the source and run `facet build` before publishing',
+        })
+        return 1
+      }
+      if (current.integrity !== verified.data.buildManifest.integrity) {
+        writeCliError({
+          what: 'built artifact does not match current source',
+          fix: 'run `facet build` before `facet publish --strict`',
+        })
+        return 1
+      }
+    }
 
     // Builds and terminal prompts can outlive an OAuth bearer. Renew only
     // the selected browser account, and reject a changed publishing target.

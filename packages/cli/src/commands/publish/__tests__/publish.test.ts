@@ -1133,3 +1133,110 @@ describe('publishCommand — build/publish parity', () => {
     expect(uploadParsed.data.manifest).toEqual(diskParsed.data.manifest)
   })
 })
+
+describe('publishCommand — strict source verification', () => {
+  test('uploads matching source without changing the built artifact', async () => {
+    const fixture = await buildFacetFixture(projectRoot, {
+      name: 'cowsay',
+      version: '0.1.0',
+      skills: { greet: '# original' },
+    })
+    const spy = createFetchSpy()
+    globalThis.fetch = spy.fetch
+    const { result } = await captureStdout(() => publishCommand.run([], { strict: true }))
+    expect(result).toBe(0)
+    expect(spy.calls).toHaveLength(1)
+    expect(spy.calls[0]?.body).toEqual(fixture.archiveBytes)
+    expect(readFileSync(fixture.distPath).equals(Buffer.from(fixture.archiveBytes))).toBe(true)
+  })
+
+  for (const changed of ['skill', 'companion', 'readme', 'manifest'] as const) {
+    test(`rejects changed ${changed} without uploading`, async () => {
+      await buildFacetFixture(projectRoot, {
+        name: 'cowsay',
+        version: '0.1.0',
+        skills: { greet: '# original' },
+      })
+      const manifestPath = join(projectRoot, 'facet.json')
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+      manifest.skills.greet.files = ['script.sh']
+      manifest.files = ['README.md']
+      writeFileSync(manifestPath, JSON.stringify(manifest))
+      writeFileSync(join(projectRoot, 'skills/greet/script.sh'), 'original script')
+      writeFileSync(join(projectRoot, 'README.md'), 'original readme')
+      const built = await engine.runBuildPipeline(projectRoot, [])
+      if (!built.ok) expect.unreachable()
+      await engine.writeBuildOutput(built, projectRoot)
+      if (changed === 'skill') writeFileSync(join(projectRoot, 'skills/greet/SKILL.md'), '# changed')
+      if (changed === 'companion') writeFileSync(join(projectRoot, 'skills/greet/script.sh'), 'changed script')
+      if (changed === 'readme') writeFileSync(join(projectRoot, 'README.md'), 'changed readme')
+      if (changed === 'manifest') writeFileSync(manifestPath, JSON.stringify({ ...manifest, description: 'changed' }))
+      const spy = createFetchSpy()
+      globalThis.fetch = spy.fetch
+      const { result, stderr } = await captureStderr(() => publishCommand.run([], { strict: true }))
+      expect(result).toBe(1)
+      expect(stderr).toContain('built artifact does not match current source')
+      expect(spy.calls).toHaveLength(0)
+    })
+  }
+
+  test('default publish still uploads the existing artifact when a skill changes', async () => {
+    const fixture = await buildFacetFixture(projectRoot, {
+      name: 'cowsay',
+      version: '0.1.0',
+      skills: { greet: '# original' },
+    })
+    writeFileSync(join(projectRoot, 'skills/greet/SKILL.md'), '# changed')
+    const spy = createFetchSpy()
+    globalThis.fetch = spy.fetch
+    const { result } = await captureStdout(() => publishCommand.run([], {}))
+    expect(result).toBe(0)
+    expect(spy.calls).toHaveLength(1)
+    expect(spy.calls[0]?.body).toEqual(fixture.archiveBytes)
+  })
+
+  test('rejects a corrupt artifact without uploading', async () => {
+    const fixture = await buildFacetFixture(projectRoot, {
+      name: 'cowsay',
+      version: '0.1.0',
+      skills: { greet: '# original' },
+    })
+    writeFileSync(fixture.distPath, 'corrupt')
+    const spy = createFetchSpy()
+    globalThis.fetch = spy.fetch
+    const { result, stderr } = await captureStderr(() => publishCommand.run([], { strict: true }))
+    expect(result).toBe(1)
+    expect(stderr).toContain('built artifact failed verification')
+    expect(spy.calls).toHaveLength(0)
+  })
+
+  test('rejects missing source without uploading', async () => {
+    await buildFacetFixture(projectRoot, {
+      name: 'cowsay',
+      version: '0.1.0',
+      skills: { greet: '# original' },
+    })
+    rmSync(join(projectRoot, 'skills/greet/SKILL.md'))
+    const spy = createFetchSpy()
+    globalThis.fetch = spy.fetch
+    const { result, stderr } = await captureStderr(() => publishCommand.run([], { strict: true }))
+    expect(result).toBe(1)
+    expect(stderr).toContain('cannot verify current source')
+    expect(spy.calls).toHaveLength(0)
+  })
+
+  test('strict mode requires a built artifact without prompting', async () => {
+    const fixture = await buildFacetFixture(projectRoot, {
+      name: 'cowsay',
+      version: '0.1.0',
+      skills: { greet: '# original' },
+    })
+    rmSync(fixture.distPath)
+    const spy = createFetchSpy()
+    globalThis.fetch = spy.fetch
+    const { result, stderr } = await captureStderr(() => publishCommand.run([], { strict: true }))
+    expect(result).toBe(1)
+    expect(stderr).toContain('no built artifact')
+    expect(spy.calls).toHaveLength(0)
+  })
+})
