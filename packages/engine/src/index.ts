@@ -406,6 +406,7 @@ export {
   translateThrownError,
   translateWireError,
   uncappedGunzip,
+  verifyPublishSource,
   writeCredentialsToken,
 } from './registry/index.ts'
 // scaffold

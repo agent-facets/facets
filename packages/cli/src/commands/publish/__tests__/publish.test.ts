@@ -38,12 +38,16 @@ const { publishCommand } = await import('../index.ts')
 // without mounting Ink or simulating keystrokes. The mocks are mutated
 // per-test via the exported setters below.
 let mockBuildMissingAnswer: boolean = false
+let askToBuildMissingCalls = 0
 let mockRebuildDriftedAnswer: boolean = false
 let mockIdentityDriftDecision: 'build-new' | 'ship-existing' | 'cancel' = 'cancel'
 let mockRunBuildViewBehavior: (projectRoot: string) => Promise<{ ok: boolean }> = async () => ({ ok: false })
 
 mock.module('../build-offer.ts', () => ({
-  askToBuildMissing: async () => mockBuildMissingAnswer,
+  askToBuildMissing: async () => {
+    askToBuildMissingCalls++
+    return mockBuildMissingAnswer
+  },
   askToRebuildDrifted: async () => mockRebuildDriftedAnswer,
   askIdentityDriftDecision: async (
     _source: { name: string; version: string },
@@ -68,6 +72,7 @@ beforeEach(() => {
   process.env.FACET_TOKEN = 'fct_pub_testtoken'
   // Reset mock state between tests
   mockBuildMissingAnswer = false
+  askToBuildMissingCalls = 0
   mockRebuildDriftedAnswer = false
   mockIdentityDriftDecision = 'cancel'
   mockRunBuildViewBehavior = async () => ({ ok: false })
@@ -1234,9 +1239,10 @@ describe('publishCommand — strict source verification', () => {
     rmSync(fixture.distPath)
     const spy = createFetchSpy()
     globalThis.fetch = spy.fetch
-    const { result, stderr } = await captureStderr(() => publishCommand.run([], { strict: true }))
+    const { result, stderr } = await withTTY(true, () => captureStderr(() => publishCommand.run([], { strict: true })))
     expect(result).toBe(1)
     expect(stderr).toContain('no built artifact')
+    expect(askToBuildMissingCalls).toBe(0)
     expect(spy.calls).toHaveLength(0)
   })
 })

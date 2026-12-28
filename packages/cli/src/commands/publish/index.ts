@@ -2,12 +2,11 @@ import {
   createRegistryClient,
   detectManifestDrift,
   discoverBuiltArtifacts,
-  loadInstalledAdapters,
   loadManifest,
   publishFacetVersion,
   resolveRegistryCredential,
-  runBuildPipeline,
   uncappedGunzip,
+  verifyPublishSource,
 } from '@agent-facets/engine'
 import { type ArchiveVerificationFailure, type FacetManifest, validateFacetArchive } from '@agent-facets/protocol'
 import type { Command } from '../../commands.ts'
@@ -141,25 +140,26 @@ export const publishCommand: Command = {
     const { facetManifest } = verified.data
 
     if (flags.strict === true) {
-      const loaded = await loadInstalledAdapters()
-      if (!loaded.ok) {
-        for (const failure of loaded.failures) writeCliError(describeInstalledAdapterFailure(failure))
-        return 1
-      }
-      const current = await runBuildPipeline(projectRoot, loaded.adapters)
-      if (!current.ok) {
-        writeCliError({
-          what: 'cannot verify current source against the built artifact',
-          detail: buildFailureMessages(current).join('\n'),
-          fix: 'fix the source and run `facet build` before publishing',
-        })
-        return 1
-      }
-      if (current.integrity !== verified.data.buildManifest.integrity) {
-        writeCliError({
-          what: 'built artifact does not match current source',
-          fix: 'run `facet build` before `facet publish --strict`',
-        })
+      const source = await verifyPublishSource(projectRoot, verified.data.buildManifest.integrity)
+      if (!source.ok) {
+        switch (source.kind) {
+          case 'adapters':
+            for (const failure of source.failures) writeCliError(describeInstalledAdapterFailure(failure))
+            break
+          case 'build':
+            writeCliError({
+              what: 'cannot verify current source against the built artifact',
+              detail: buildFailureMessages(source.failure).join('\n'),
+              fix: 'fix the source and run `facet build` before publishing',
+            })
+            break
+          case 'drift':
+            writeCliError({
+              what: 'built artifact does not match current source',
+              fix: 'run `facet build` before `facet publish --strict`',
+            })
+            break
+        }
         return 1
       }
     }

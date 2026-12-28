@@ -13,14 +13,18 @@ Reads the built `.facet` archive from `dist/`, re-verifies it, and uploads it to
 
 The credential is resolved first, then the source manifest is validated, then the archive is verified immediately before upload. The name and version addressing the upload come from the verified artifact, not from a separate read of the source manifest.
 
-Pass `--strict` to require an existing artifact that matches the current manifest and declared source files. The CLI validates the current source without writing to `dist/` and refuses to upload if the source cannot be built or differs from the artifact. Run `facet build` first. Without `--strict`, existing publish behavior is unchanged.
-
 ## Examples
 
 ```sh
 facet publish            # publish the facet in the current directory
 facet publish ./cowsay
 ```
+
+## Flags
+
+<ResponseField name="--strict" type="boolean">
+  Require an existing artifact that matches the current manifest and declared source files. The CLI validates the source without writing to `dist/` and refuses to upload if the source cannot be built or differs from the artifact. Run `facet build` first. Without this flag, existing publish behavior is unchanged.
+</ResponseField>
 
 ## Exit codes
 
