@@ -1185,7 +1185,7 @@ describe('publishCommand — strict source verification', () => {
     })
   }
 
-  test('default publish still uploads the existing artifact when a skill changes', async () => {
+  test('default publish warns and uploads the existing artifact when a skill changes', async () => {
     const fixture = await buildFacetFixture(projectRoot, {
       name: 'cowsay',
       version: '0.1.0',
@@ -1194,10 +1194,42 @@ describe('publishCommand — strict source verification', () => {
     writeFileSync(join(projectRoot, 'skills/greet/SKILL.md'), '# changed')
     const spy = createFetchSpy()
     globalThis.fetch = spy.fetch
-    const { result } = await captureStdout(() => publishCommand.run([], {}))
+    const { result, stderr } = await captureStderr(() => publishCommand.run([], {}))
     expect(result).toBe(0)
+    expect(stderr).toContain('current source differs from the built artifact')
+    expect(stderr).toContain('publishing the existing artifact unchanged')
     expect(spy.calls).toHaveLength(1)
     expect(spy.calls[0]?.body).toEqual(fixture.archiveBytes)
+  })
+
+  test('default publish warns when source cannot be checked and still uploads', async () => {
+    const fixture = await buildFacetFixture(projectRoot, {
+      name: 'cowsay',
+      version: '0.1.0',
+      skills: { greet: '# original' },
+    })
+    rmSync(join(projectRoot, 'skills/greet/SKILL.md'))
+    const spy = createFetchSpy()
+    globalThis.fetch = spy.fetch
+    const { result, stderr } = await captureStderr(() => publishCommand.run([], {}))
+    expect(result).toBe(0)
+    expect(stderr).toContain('could not compare current source')
+    expect(spy.calls).toHaveLength(1)
+    expect(spy.calls[0]?.body).toEqual(fixture.archiveBytes)
+  })
+
+  test('default publish does not warn when the source matches', async () => {
+    await buildFacetFixture(projectRoot, {
+      name: 'cowsay',
+      version: '0.1.0',
+      skills: { greet: '# original' },
+    })
+    const spy = createFetchSpy()
+    globalThis.fetch = spy.fetch
+    const { result, stderr } = await captureStderr(() => publishCommand.run([], {}))
+    expect(result).toBe(0)
+    expect(stderr).not.toContain('warning:')
+    expect(spy.calls).toHaveLength(1)
   })
 
   test('rejects a corrupt artifact without uploading', async () => {

@@ -139,9 +139,9 @@ export const publishCommand: Command = {
     }
     const { facetManifest } = verified.data
 
-    if (flags.strict === true) {
-      const source = await verifyPublishSource(projectRoot, verified.data.buildManifest.integrity)
-      if (!source.ok) {
+    const source = await verifyPublishSource(projectRoot, verified.data.buildManifest.integrity)
+    if (!source.ok) {
+      if (flags.strict === true) {
         switch (source.kind) {
           case 'adapters':
             for (const failure of source.failures) writeCliError(describeInstalledAdapterFailure(failure))
@@ -161,6 +161,17 @@ export const publishCommand: Command = {
             break
         }
         return 1
+      }
+      if (source.kind === 'drift') {
+        process.stderr.write(
+          'warning: current source differs from the built artifact; publishing the existing artifact unchanged.\n' +
+            'run `facet build` to include your changes, or use `facet publish --strict` to refuse stale artifacts.\n',
+        )
+      } else {
+        process.stderr.write(
+          'warning: could not compare current source with the built artifact; publishing the existing artifact unchanged.\n' +
+            'run `facet build` to diagnose the source, or use `facet publish --strict` to require verification.\n',
+        )
       }
     }
 

@@ -2,4 +2,4 @@
 "agent-facets": minor
 ---
 
-Add `facet publish --strict` to reject artifacts that differ from the current declared source files.
+Warn when publishing an artifact that differs from current declared source files, and add `facet publish --strict` to reject it.

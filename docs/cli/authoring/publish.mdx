@@ -71,7 +71,7 @@ Without `--strict`, when the archive's embedded manifest disagrees with the curr
 
 Publishing an older artifact as is exists for a real workflow: you built `v0.1.0` elsewhere, copied the archive here, and have since started editing `facet.json` for the next version.
 
-Without `--strict` and without a terminal, nothing is prompted. A missing artifact fails, and both drift classes warn on stderr and upload the existing artifact. Changes to declared source files that do not change the manifest are not detected; use `facet build` followed by `facet publish --strict` to check them.
+Without `--strict` and without a terminal, nothing is prompted. A missing artifact fails, and manifest drift warns on stderr before uploading the existing artifact. Publish also warns if declared source files differ from the artifact or cannot be checked; it still uploads the existing artifact. Use `--strict` to refuse those uploads.
 
 The decision semantics are specified in [Publish](/specification/publish#when-the-built-artifact-is-missing).
 
